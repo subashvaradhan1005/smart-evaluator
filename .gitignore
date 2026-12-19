@@ -1,0 +1,33 @@
+# Python / Server
+server/.venv/
+server/__pycache__/
+**/__pycache__/
+*.py[cod]
+server/data/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.pytest_cache/
+
+# Flutter / Android
+mobile/.dart_tool/
+mobile/.packages
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/debug/
+mobile/android/app/profile/
+mobile/android/app/release/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# macOS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.log

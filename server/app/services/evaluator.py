@@ -1,0 +1,360 @@
+"""Pure, device-independent semantic evaluation engine (Phase-I + ADR-004 fixes)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Protocol
+
+import numpy as np
+
+from app.services.ocr import select_torch_device
+
+_SENTENCE_SPLIT_RE = re.compile(r"[.!?\n;]+")
+_CONJUNCTION_SPLIT_RE = re.compile(r"\b(?:and|but|which|because)\b", flags=re.IGNORECASE)
+_PREPOSITION_SPLIT_RE = re.compile(
+    r"(?=\b(?:through|across|accross|from|via|into|during|while|when|where)\b)",
+    flags=re.IGNORECASE,
+)
+_ALNUM_RE = re.compile(r"[A-Za-z0-9]")
+
+
+class EvaluatorConfig(Protocol):
+    sim_full: float
+    sim_half: float
+    keyword_boost: float
+    boundary_margin: float
+
+
+class Embedder(Protocol):
+    @property
+    def model_name(self) -> str: ...
+
+    @property
+    def is_loaded(self) -> bool: ...
+
+    def load(self) -> None: ...
+
+    def encode(self, texts: list[str]) -> np.ndarray: ...
+
+
+def serialize_vector(vec: np.ndarray) -> bytes:
+    """Serialize a 1D float32 numpy vector into raw bytes for SQLite BLOB storage."""
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    return arr.tobytes()
+
+
+def deserialize_vector(blob: bytes) -> np.ndarray:
+    """Deserialize raw SQLite BLOB bytes back into a 1D float32 numpy vector."""
+    return np.frombuffer(blob, dtype=np.float32).copy()
+
+
+def _l2_normalize_rows(matrix: np.ndarray) -> np.ndarray:
+    arr = np.asarray(matrix, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr.reshape(1, -1)
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    safe_norms = np.where(norms > 1e-12, norms, 1.0)
+    return arr / safe_norms
+
+
+class MiniLMEmbedder:
+    """Sentence-Transformers wrapper for all-MiniLM-L6-v2 with L2-normalized outputs."""
+
+    def __init__(
+        self,
+        model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
+        device: str | None = None,
+    ) -> None:
+        self._model_name = model_name
+        self._device = device or select_torch_device()
+        self._model = None
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def device(self) -> str:
+        return self._device
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._model is not None
+
+    def load(self) -> None:
+        if self.is_loaded:
+            return
+        from sentence_transformers import SentenceTransformer
+
+        self._model = SentenceTransformer(self._model_name, device=self._device)
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+        if not self.is_loaded:
+            self.load()
+        assert self._model is not None
+        vectors = self._model.encode(
+            texts,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+        )
+        return _l2_normalize_rows(vectors)
+
+
+@dataclass
+class RubricItem:
+    point_id: int
+    text: str
+    marks: float
+    keywords: list[str] = field(default_factory=list)
+    is_distractor: bool = False
+    parent_point_id: int | None = None
+    embedding: np.ndarray | None = None
+
+
+@dataclass
+class PointEvaluation:
+    point_id: int
+    matched_span: str
+    similarity: float
+    awarded: float
+    matched_distractor_id: int | None = None
+    is_flagged: bool = False
+    flag_reason: str | None = None
+
+
+@dataclass
+class EvaluationResult:
+    proposed_mark: float
+    raw_total: float
+    over_max_capped: bool
+    flags: list[str] = field(default_factory=list)
+    point_matches: list[PointEvaluation] = field(default_factory=list)
+
+
+def split_into_spans(transcript: str, max_spans: int = 64) -> list[str]:
+    """Split a student transcript on sentence, conjunction, and leading preposition boundaries.
+
+    Preserves directional/negation phrases intact (e.g., "from high to low solute
+    concentration") while isolating each concept clause cleanly for MiniLM matching,
+    and always appends the full transcript T.
+    """
+    normalized_full = " ".join(transcript.split()).strip()
+    if not normalized_full or not _ALNUM_RE.search(normalized_full):
+        return []
+
+    spans: list[str] = []
+    seen: set[str] = set()
+
+    def _push(candidate: str) -> None:
+        if len(spans) >= max_spans:
+            return
+        cleaned = " ".join(candidate.strip(" ,:-").split())
+        if len(cleaned) < 2 or not _ALNUM_RE.search(cleaned):
+            return
+        if cleaned not in seen:
+            seen.add(cleaned)
+            spans.append(cleaned)
+
+    for sentence in _SENTENCE_SPLIT_RE.split(transcript):
+        sentence_clean = sentence.strip()
+        if len(sentence_clean) < 2 or not _ALNUM_RE.search(sentence_clean):
+            continue
+        _push(sentence_clean)
+        for clause in _CONJUNCTION_SPLIT_RE.split(sentence_clean):
+            _push(clause)
+            for phrase in _PREPOSITION_SPLIT_RE.split(clause):
+                _push(phrase)
+
+    _push(normalized_full)
+    return spans
+
+
+def _has_keyword_match(text: str, keywords: list[str]) -> bool:
+    if not text or not keywords:
+        return False
+    lowered = text.lower()
+    for kw in keywords:
+        kw_clean = kw.strip().lower()
+        if not kw_clean:
+            continue
+        pattern = r"\b" + re.escape(kw_clean) + r"\b"
+        if re.search(pattern, lowered):
+            return True
+    return False
+
+
+def _add_unique(target: list[str], item: str) -> None:
+    if item not in target:
+        target.append(item)
+
+
+def evaluate_answer(
+    transcript: str,
+    rubric_points: list[RubricItem],
+    max_marks: float,
+    embedder: Embedder,
+    config: EvaluatorConfig,
+) -> EvaluationResult:
+    """Evaluate a transcript against rubric points and distractors (zero spell/grammar penalty)."""
+    core_points = [p for p in rubric_points if not p.is_distractor]
+    distractors = [p for p in rubric_points if p.is_distractor]
+
+    if not transcript or not transcript.strip():
+        return EvaluationResult(
+            proposed_mark=0.0,
+            raw_total=0.0,
+            over_max_capped=False,
+            flags=["blank_answer"],
+            point_matches=[
+                PointEvaluation(
+                    point_id=p.point_id,
+                    matched_span="",
+                    similarity=0.0,
+                    awarded=0.0,
+                )
+                for p in core_points
+            ],
+        )
+
+    if not core_points:
+        return EvaluationResult(
+            proposed_mark=0.0,
+            raw_total=0.0,
+            over_max_capped=False,
+            flags=[],
+            point_matches=[],
+        )
+
+    spans = split_into_spans(transcript)
+    if not spans:
+        return EvaluationResult(
+            proposed_mark=0.0,
+            raw_total=0.0,
+            over_max_capped=False,
+            flags=["blank_answer"],
+            point_matches=[
+                PointEvaluation(
+                    point_id=p.point_id,
+                    matched_span="",
+                    similarity=0.0,
+                    awarded=0.0,
+                )
+                for p in core_points
+            ],
+        )
+
+    span_vecs = _l2_normalize_rows(embedder.encode(spans))
+
+    # Resolve embeddings using cache where present; batch-encode any missing ones.
+    missing_items = [item for item in rubric_points if item.embedding is None]
+    missing_map: dict[int, np.ndarray] = {}
+    if missing_items:
+        encoded = _l2_normalize_rows(embedder.encode([item.text for item in missing_items]))
+        for idx, item in enumerate(missing_items):
+            missing_map[item.point_id] = encoded[idx]
+
+    def _vec_for(item: RubricItem) -> np.ndarray:
+        if item.embedding is not None:
+            return _l2_normalize_rows(item.embedding)[0]
+        return missing_map[item.point_id]
+
+    answer_flags: list[str] = []
+    evaluations: list[PointEvaluation] = []
+
+    for point in core_points:
+        p_vec = _vec_for(point)
+        raw_sims = span_vecs @ p_vec
+        best_idx = int(np.argmax(raw_sims))
+        best_raw_sim = float(raw_sims[best_idx])
+        best_span = spans[best_idx]
+
+        # Check associated distractors BEFORE applying any keyword boost (ADR-004).
+        associated = [
+            d for d in distractors if d.parent_point_id == point.point_id or d.parent_point_id is None
+        ]
+        best_distractor: RubricItem | None = None
+        best_d_raw_sim = float("-inf")
+        best_d_span = ""
+        for distractor in associated:
+            d_vec = _vec_for(distractor)
+            d_sims = span_vecs @ d_vec
+            d_idx = int(np.argmax(d_sims))
+            d_val = float(d_sims[d_idx])
+            if d_val > best_d_raw_sim:
+                best_d_raw_sim = d_val
+                best_distractor = distractor
+                best_d_span = spans[d_idx]
+
+        if (
+            best_distractor is not None
+            and best_d_raw_sim > best_raw_sim
+            and best_d_raw_sim >= config.sim_half
+        ):
+            clamped_d_sim = float(np.clip(best_d_raw_sim, 0.0, 1.0))
+            _add_unique(answer_flags, "distractor_matched")
+            evaluations.append(
+                PointEvaluation(
+                    point_id=point.point_id,
+                    matched_span=best_d_span,
+                    similarity=round(clamped_d_sim, 4),
+                    awarded=0.0,
+                    matched_distractor_id=best_distractor.point_id,
+                    is_flagged=True,
+                    flag_reason="distractor_matched",
+                )
+            )
+            continue
+
+        clamped_raw_sim = float(np.clip(best_raw_sim, 0.0, 1.0))
+        # Keyword hint only nudges an existing semantic match (never creates one alone).
+        boost = 0.0
+        if clamped_raw_sim > 0.0 and _has_keyword_match(best_span, point.keywords):
+            boost = config.keyword_boost
+        effective_sim = float(np.clip(clamped_raw_sim + boost, 0.0, 1.0))
+
+        if effective_sim >= config.sim_full:
+            awarded = round(float(point.marks), 2)
+        elif effective_sim >= config.sim_half:
+            awarded = round(float(point.marks) / 2.0, 2)
+        else:
+            awarded = 0.0
+
+        is_near_full = abs(effective_sim - config.sim_full) <= config.boundary_margin
+        is_near_half = abs(effective_sim - config.sim_half) <= config.boundary_margin
+        is_flagged = is_near_full or is_near_half
+        flag_reason = "near_threshold" if is_flagged else None
+        if is_flagged:
+            _add_unique(answer_flags, "near_threshold")
+
+        evaluations.append(
+            PointEvaluation(
+                point_id=point.point_id,
+                matched_span=best_span,
+                similarity=round(effective_sim, 4),
+                awarded=awarded,
+                matched_distractor_id=None,
+                is_flagged=is_flagged,
+                flag_reason=flag_reason,
+            )
+        )
+
+    raw_total = round(sum(ev.awarded for ev in evaluations), 2)
+    cap = round(float(max_marks), 2)
+    over_max_capped = raw_total > cap
+    if over_max_capped:
+        proposed_mark = cap
+        _add_unique(answer_flags, "over_max_capped")
+    else:
+        proposed_mark = raw_total
+
+    return EvaluationResult(
+        proposed_mark=proposed_mark,
+        raw_total=raw_total,
+        over_max_capped=over_max_capped,
+        flags=answer_flags,
+        point_matches=evaluations,
+    )

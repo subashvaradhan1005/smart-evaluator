@@ -1,0 +1,4 @@
+answer_file,question_number,student_roll_no,raw_ocr_expected,teacher_mark,max_marks,notes
+sample_01.jpg,1,17,"water moves accross the membrain from diluted side to concentrated side",3.0,3.0,"paraphrase + spelling errors"
+sample_02.jpg,1,18,"water moves from high to low solute concentration across a semi-permeable membrane",2.0,3.0,"opposite direction distractor on point 3"
+sample_03.jpg,1,19,"",0.0,3.0,"blank page"
