@@ -14,7 +14,7 @@ os.environ.pop("TRANSFORMERS_OFFLINE", None)
 
 
 def main() -> None:
-    trocr_model = os.environ.get("TROCR_MODEL", "microsoft/trocr-small-handwritten")
+    trocr_model = os.environ.get("TROCR_MODEL", "microsoft/trocr-base-handwritten")
     embedder_model = os.environ.get("EMBEDDER_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 
     print(f"[models] Cache directory : {MODELS_CACHE_DIR}")

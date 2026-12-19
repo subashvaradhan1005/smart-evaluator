@@ -234,5 +234,66 @@ void main() {
         if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       }
     });
+
+    test('renders non-90-degree fine straighten angle with clean paper-white corner fill', () async {
+      final src = await _makeTwoToneImage(200, 200);
+      final tilted = await renderRotatedCroppedUiImage(
+        src,
+        quarterTurns: 0,
+        fineAngleDegrees: 12.5,
+        normalizedCrop: const Rect.fromLTRB(0, 0, 1, 1),
+      );
+      expect(tilted.width, 200);
+      expect(tilted.height, 200);
+
+      final rgba = (await tilted.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      // Top-right corner (x=198, y=1) lies outside a +12.5° CW tilted square -> filled with white (255,255,255)
+      final cornerOffset = (1 * 200 + 198) * 4;
+      expect(rgba.getUint8(cornerOffset), 255);
+      expect(rgba.getUint8(cornerOffset + 1), 255);
+      expect(rgba.getUint8(cornerOffset + 2), 255);
+
+      src.dispose();
+      tilted.dispose();
+    });
+
+    testWidgets('AnswerCropperScreen fine-angle straighten slider rotates slightly and snaps back to 0°',
+        (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('cropper_fine_angle_');
+      final img = await _makeTwoToneImage(400, 300);
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: AnswerCropperScreen(
+              sourcePath: '${tempDir.path}/src.png',
+              outputDirectory: tempDir,
+              preloadedImage: img,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('0.0°'), findsOneWidget);
+
+        // Drag the fine-angle straighten slider to the right (+angle)
+        final sliderFinder = find.byKey(const Key('fine_angle_slider'));
+        expect(sliderFinder, findsOneWidget);
+        await tester.drag(sliderFinder, const Offset(80, 0));
+        await tester.pump();
+
+        // Angle readout updates from 0.0° to a positive degree badge in toolbar and AppBar subtitle
+        expect(find.text('0.0°'), findsNothing);
+
+        // Tap '0°' quick-snap button -> resets fine angle back to 0.0°
+        await tester.tap(find.text('0°'));
+        await tester.pump();
+        expect(find.text('0.0°'), findsOneWidget);
+      } finally {
+        img.dispose();
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
+    });
   });
 }

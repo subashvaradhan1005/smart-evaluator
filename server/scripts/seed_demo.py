@@ -204,9 +204,9 @@ def seed_demo() -> None:
         q2_p1 = _get_or_create_rubric(
             db,
             q2,
-            text="Rate of change of momentum is proportional to applied force",
+            text="Acceleration or rate of change of momentum is directly proportional to net applied force",
             marks=1.0,
-            keywords=["momentum", "force"],
+            keywords=["momentum", "force", "proportional", "acceleration"],
             is_distractor=False,
             parent_point_id=None,
             embedder=embedder,
@@ -214,7 +214,7 @@ def seed_demo() -> None:
         _get_or_create_rubric(
             db,
             q2,
-            text="Takes place in the direction of the applied force or F equals ma",
+            text="Takes place in the direction of the applied force and inversely proportional to mass or F equals ma",
             marks=1.0,
             keywords=["direction", "acceleration", "mass"],
             is_distractor=False,

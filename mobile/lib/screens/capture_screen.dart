@@ -44,6 +44,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
   String? _sourceImagePath;
   String? _imagePath;
   int _lastQuarterTurns = 0;
+  double _lastFineAngleDegrees = 0.0;
   Rect? _lastCropNorm;
   final Set<String> _tempPaths = {};
 
@@ -301,6 +302,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
       final result = await _openCropper(
         picked.path,
         initialQuarterTurns: 0,
+        initialFineAngleDegrees: 0.0,
         initialCrop: null,
       );
       if (!mounted) return;
@@ -310,6 +312,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
           _sourceImagePath = picked.path;
           _imagePath = result.croppedFilePath;
           _lastQuarterTurns = result.quarterTurns;
+          _lastFineAngleDegrees = result.fineAngleDegrees;
           _lastCropNorm = result.normalizedCrop;
         });
       } else {
@@ -318,6 +321,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
           _sourceImagePath = picked.path;
           _imagePath = picked.path;
           _lastQuarterTurns = 0;
+          _lastFineAngleDegrees = 0.0;
           _lastCropNorm = const Rect.fromLTRB(0.0, 0.0, 1.0, 1.0);
         });
       }
@@ -332,6 +336,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
   Future<AnswerCropResult?> _openCropper(
     String sourcePath, {
     required int initialQuarterTurns,
+    required double initialFineAngleDegrees,
     required Rect? initialCrop,
   }) async {
     return Navigator.of(context).push<AnswerCropResult>(
@@ -339,6 +344,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
         builder: (_) => AnswerCropperScreen(
           sourcePath: sourcePath,
           initialQuarterTurns: initialQuarterTurns,
+          initialFineAngleDegrees: initialFineAngleDegrees,
           initialNormalizedCrop: initialCrop,
         ),
       ),
@@ -351,6 +357,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
     final result = await _openCropper(
       baseSource,
       initialQuarterTurns: _lastQuarterTurns,
+      initialFineAngleDegrees: _lastFineAngleDegrees,
       initialCrop: _lastCropNorm,
     );
     if (!mounted || result == null) return;
@@ -358,6 +365,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
     setState(() {
       _imagePath = result.croppedFilePath;
       _lastQuarterTurns = result.quarterTurns;
+      _lastFineAngleDegrees = result.fineAngleDegrees;
       _lastCropNorm = result.normalizedCrop;
     });
   }

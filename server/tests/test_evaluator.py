@@ -354,3 +354,53 @@ def test_cached_embedding_dimension_mismatch_fallback(fake_embedder: ConceptFake
     ]
     res = evaluate_answer("water moves", stale_rubric, 1.0, fake_embedder, DummyConfig())
     assert res.proposed_mark == 1.0
+
+
+def test_swapped_directional_order_guard_catches_bag_of_words_tie() -> None:
+    """Even when a dense bi-encoder assigns near-identical vectors to 'low->high' and 'high->low',
+    the directional comparative order guard triggers distractor_matched on 'higher ... to ... lower'
+    and awards full credit on 'lower ... to ... higher'.
+    """
+    # Simulate MiniLM bag-of-words behavior where P3 actually scores slightly HIGHER (0.74) than D4 (0.73)!
+    same_vec_p = np.array([0.74, 0.6726, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+    same_vec_d = np.array([0.73, 0.6834, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+    span_vec = np.array([1.0, 0.0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
+
+    wrong_span = "from a region of higher solute concentration to a region of lower solute concentration"
+    right_span = "from a region of lower solute concentration to a region of higher solute concentration"
+
+    emb = ConceptFakeEmbedder(
+        overrides={
+            "From low to high solute concentration": same_vec_p,
+            "From high to low solute concentration": same_vec_d,
+            wrong_span: span_vec,
+            right_span: span_vec,
+        }
+    )
+    rubric = [
+        RubricItem(point_id=3, text="From low to high solute concentration", marks=1.0),
+        RubricItem(
+            point_id=4,
+            text="From high to low solute concentration",
+            marks=0.0,
+            is_distractor=True,
+            parent_point_id=3,
+        ),
+    ]
+
+    wrong_res = evaluate_answer(wrong_span, rubric, 1.0, emb, DummyConfig())
+    assert wrong_res.proposed_mark == 0.0
+    assert wrong_res.point_matches[0].flag_reason == "distractor_matched"
+    assert wrong_res.point_matches[0].matched_distractor_id == 4
+
+    right_res = evaluate_answer(right_span, rubric, 1.0, emb, DummyConfig())
+    assert right_res.proposed_mark == 1.0
+    assert "distractor_matched" not in right_res.flags
+
+
+def test_spurious_mid_sentence_ocr_period_joined_cleanly() -> None:
+    """Spurious OCR period at a line wrap ('from a region . of lower solute...') still forms intact clause."""
+    spans = split_into_spans(
+        "Osmosis moves across a membrane from a region . of lower solute to higher solute."
+    )
+    assert any("from a region of lower solute to higher solute" in s for s in spans)

@@ -37,7 +37,7 @@ class Settings:
     image_dir: Path | None = None
 
     trocr_model: str = field(
-        default_factory=lambda: os.getenv("TROCR_MODEL", "microsoft/trocr-small-handwritten")
+        default_factory=lambda: os.getenv("TROCR_MODEL", "microsoft/trocr-base-handwritten")
     )
     embedder_model: str = field(
         default_factory=lambda: os.getenv("EMBEDDER_MODEL", "sentence-transformers/all-MiniLM-L6-v2")

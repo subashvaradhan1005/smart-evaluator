@@ -236,3 +236,68 @@ def test_exif_rotated_portrait_and_landscape_jpeg_normalized() -> None:
     res = preprocess_answer_image(buf.getvalue(), DummyPreprocessConfig())
     assert res.is_blank is False
     assert res.line_count == 2
+
+
+def test_strikethrough_word_erased_while_superscript_preserved() -> None:
+    """A crossed-out word with a superscript correction above it erases the struck word cleanly."""
+    from app.services.preprocessing import erase_strikethrough_words, to_iam_ink_and_mask
+
+    raw = make_text_image_bytes(
+        [
+            "movement of solvent molecules",
+            "from higher solute concentration",
+            "to lower solute concentration",
+        ],
+        width=950,
+        line_height=95,
+        font_size=30,
+    )
+    rgb = load_image_bytes(raw)
+    # Draw superscript 'lower' above 'higher' on line 2, and strike through 'higher'
+    cv2.putText(
+        rgb,
+        "lower",
+        (135, 132),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.75,
+        (20, 25, 40),
+        2,
+        cv2.LINE_AA,
+    )
+    # Draw unbroken horizontal pen strike line right across 'higher' on line 2
+    iam_pre, _ = to_iam_ink_and_mask(rgb)
+    row_proj = np.count_nonzero(iam_pre < 180, axis=1)
+    # Locate line 2 vertical center (~y=140..195)
+    l2_y = 145 + int(np.argmax(row_proj[145:205]))
+    cv2.line(rgb, (125, l2_y), (255, l2_y - 2), (15, 20, 35), thickness=3)
+
+    iam_gray, layout_bin = to_iam_ink_and_mask(rgb)
+    cleaned_gray, _, n_strikes = erase_strikethrough_words(iam_gray, layout_bin)
+    assert n_strikes >= 1
+    # Ink pixels along the struck centerline should be substantially reduced
+    before_ink = int(np.count_nonzero(iam_gray[l2_y - 3 : l2_y + 4, 125:255] < 180))
+    after_ink = int(np.count_nonzero(cleaned_gray[l2_y - 3 : l2_y + 4, 125:255] < 180))
+    assert after_ink < before_ink * 0.25
+
+
+def test_paper_roi_isolates_sheet_from_colored_desk_borders() -> None:
+    """Bright white paper surrounded by high-saturation orange desk borders is isolated cleanly."""
+    from app.services.preprocessing import isolate_paper_roi
+
+    inner = load_image_bytes(
+        make_text_image_bytes(
+            ["Newton second law F = ma", "proportional to net force"],
+            width=600,
+            line_height=75,
+            font_size=28,
+        )
+    )
+    ih, iw = inner.shape[:2]
+    # Surround paper with 140px bright orange desk frame (RGB: 230, 125, 35 -> high HSV saturation)
+    framed = np.full((ih + 280, iw + 280, 3), (230, 125, 35), dtype=np.uint8)
+    framed[140 : 140 + ih, 140 : 140 + iw] = inner
+
+    cropped, mask = isolate_paper_roi(framed)
+    assert mask is not None
+    assert cropped.shape[0] < framed.shape[0] - 180
+    assert cropped.shape[1] < framed.shape[1] - 180

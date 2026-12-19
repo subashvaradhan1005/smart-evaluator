@@ -13,11 +13,41 @@ from app.services.ocr import select_torch_device
 
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?\n;]+")
 _CONJUNCTION_SPLIT_RE = re.compile(r"\b(?:and|but|which|because|whereas|while)\b", flags=re.IGNORECASE)
+_COPULA_SPLIT_RE = re.compile(
+    r"\b(?:is\s+the|is\s+a|is\s+an|are\s+the|says\s+that|says\s+to|says|states\s+that|states)\b",
+    flags=re.IGNORECASE,
+)
 _PREPOSITION_SPLIT_RE = re.compile(
     r"(?=\b(?:through|across|accross|from|via|into|during|when|where)\b)",
     flags=re.IGNORECASE,
 )
 _ALNUM_RE = re.compile(r"[A-Za-z0-9]")
+_WORD_TOK_RE = re.compile(r"[a-z0-9]+")
+_DIRECTION_STOPWORDS = frozenset({
+    "from",
+    "to",
+    "the",
+    "and",
+    "or",
+    "of",
+    "in",
+    "on",
+    "at",
+    "by",
+    "for",
+    "with",
+    "into",
+    "onto",
+    "across",
+    "accross",
+    "through",
+    "between",
+    "region",
+    "area",
+    "side",
+    "zone",
+    "part",
+})
 _NEGATION_RE = re.compile(
     r"\b(?:not|never|no|neither|nor|without|none|cannot|can't|dont|don't|doesnt|doesn't|"
     r"didnt|didn't|isnt|isn't|arent|aren't|wasnt|wasn't|werent|weren't|wont|won't|"
@@ -152,7 +182,7 @@ def has_negation(text: str) -> bool:
     return bool(_NEGATION_RE.search(text))
 
 
-def split_into_spans(transcript: str, max_spans: int = 64) -> list[str]:
+def split_into_spans(transcript: str, max_spans: int = 128) -> list[str]:
     """Split a student transcript on sentence, conjunction, and leading preposition boundaries.
 
     Preserves directional/negation phrases intact (e.g., "from high to low solute
@@ -176,18 +206,130 @@ def split_into_spans(transcript: str, max_spans: int = 64) -> list[str]:
             seen.add(cleaned)
             spans.append(cleaned)
 
-    for sentence in _SENTENCE_SPLIT_RE.split(transcript):
-        sentence_clean = sentence.strip()
-        if len(sentence_clean) < 2 or not _ALNUM_RE.search(sentence_clean):
-            continue
+    raw_sentences = [
+        s.strip()
+        for s in _SENTENCE_SPLIT_RE.split(transcript)
+        if len(s.strip()) >= 2 and _ALNUM_RE.search(s)
+    ]
+
+    # Include sliding 2-fragment joins so spurious mid-sentence OCR periods at line wraps
+    # (e.g. "from a region . of lower solute concentration") never sever a single concept clause.
+    candidate_sentences = list(raw_sentences)
+    for idx in range(len(raw_sentences) - 1):
+        candidate_sentences.append(f"{raw_sentences[idx]} {raw_sentences[idx + 1]}")
+
+    for sentence_clean in candidate_sentences:
         _push(sentence_clean)
+        for pred in _COPULA_SPLIT_RE.split(sentence_clean):
+            _push(pred)
+            for phrase in _PREPOSITION_SPLIT_RE.split(pred):
+                _push(phrase)
         for clause in _CONJUNCTION_SPLIT_RE.split(sentence_clean):
             _push(clause)
+            for pred in _COPULA_SPLIT_RE.split(clause):
+                _push(pred)
+                for phrase in _PREPOSITION_SPLIT_RE.split(pred):
+                    _push(phrase)
             for phrase in _PREPOSITION_SPLIT_RE.split(clause):
                 _push(phrase)
 
+    # Always ensure `normalized_full` is the final element of `spans`.
+    if normalized_full in seen:
+        spans.remove(normalized_full)
+        seen.remove(normalized_full)
+    if len(spans) >= max_spans and spans:
+        dropped = spans.pop()
+        seen.discard(dropped)
     _push(normalized_full)
     return spans
+
+
+def _tokens_match_comparative(word: str, target: str) -> bool:
+    """Match base adjectives with their comparative/superlative forms (e.g. 'high' <-> 'higher')."""
+    if word == target:
+        return True
+    if len(target) >= 3 and word in (
+        f"{target}er",
+        f"{target}est",
+        f"{target}r",
+        f"{target}st",
+        f"{target}{target[-1]}er",
+        f"{target}{target[-1]}est",
+    ):
+        return True
+    if len(word) >= 3 and target in (
+        f"{word}er",
+        f"{word}est",
+        f"{word}r",
+        f"{word}st",
+        f"{word}{word[-1]}er",
+        f"{word}{word[-1]}est",
+    ):
+        return True
+    return False
+
+
+def _extract_swapped_pairs(point_text: str, distractor_text: str) -> list[tuple[str, str]]:
+    """Detect token pairs (a, b) that appear as (a ... b) in `point_text` and (b ... a) in `distractor_text`."""
+    p_toks = [
+        t for t in _WORD_TOK_RE.findall(point_text.lower())
+        if len(t) >= 3 and t not in _DIRECTION_STOPWORDS
+    ]
+    d_toks = [
+        t for t in _WORD_TOK_RE.findall(distractor_text.lower())
+        if len(t) >= 3 and t not in _DIRECTION_STOPWORDS
+    ]
+    if len(p_toks) < 2 or len(d_toks) < 2:
+        return []
+
+    pairs: list[tuple[str, str]] = []
+    for i, tok_a in enumerate(p_toks):
+        for tok_b in p_toks[i + 1 :]:
+            if _tokens_match_comparative(tok_a, tok_b):
+                continue
+            d_idx_a = next((k for k, dt in enumerate(d_toks) if _tokens_match_comparative(dt, tok_a)), None)
+            d_idx_b = next((k for k, dt in enumerate(d_toks) if _tokens_match_comparative(dt, tok_b)), None)
+            if d_idx_a is not None and d_idx_b is not None and d_idx_b < d_idx_a:
+                pairs.append((tok_a, tok_b))
+    return pairs
+
+
+def _check_directional_order(span: str, swapped_pairs: list[tuple[str, str]]) -> int:
+    """Return +1 if `span` matches point order (a -> b), -1 if distractor order (b -> a), else 0."""
+    if not swapped_pairs:
+        return 0
+    words = _WORD_TOK_RE.findall(span.lower())
+    if len(words) < 2:
+        return 0
+
+    # Normalize passive "to <dest> ... from <source>" ordering so source always precedes destination.
+    if "from" in words and "to" in words:
+        from_idx = words.index("from")
+        to_idx = words.index("to")
+        if to_idx < from_idx:
+            words = words[from_idx:] + words[:from_idx]
+
+    to_pos = words.index("to") if "to" in words else -1
+    from_pos = words.index("from") if "from" in words else -1
+
+    for tok_a, tok_b in swapped_pairs:
+        idx_a = next((i for i, w in enumerate(words) if _tokens_match_comparative(w, tok_a)), None)
+        idx_b = next((i for i, w in enumerate(words) if _tokens_match_comparative(w, tok_b)), None)
+        if idx_a is not None and idx_b is not None and idx_a != idx_b:
+            return 1 if idx_a < idx_b else -1
+        # Even if OCR garbled one of the two comparative endpoints, anchor via explicit 'from'/'to' clause!
+        if to_pos >= 0:
+            if idx_b is not None and idx_b > to_pos:
+                return 1  # "... to <tok_b>" matches rubric destination (e.g. "to ... higher")
+            if idx_a is not None and idx_a > to_pos:
+                return -1  # "... to <tok_a>" matches reversed distractor destination (e.g. "to ... lower")
+        if from_pos >= 0 and (to_pos < 0 or from_pos < to_pos):
+            bound = to_pos if to_pos > from_pos else len(words)
+            if idx_a is not None and from_pos < idx_a < bound:
+                return 1  # "from <tok_a> ..."
+            if idx_b is not None and from_pos < idx_b < bound:
+                return -1  # "from <tok_b> ..."
+    return 0
 
 
 def _has_keyword_match(text: str, keywords: list[str]) -> bool:
@@ -330,27 +472,68 @@ def evaluate_answer(
         best_overall_idx = int(np.argmax(raw_sims))
         best_raw_sim = float(raw_sims[best_overall_idx])
 
-        # 1. Check associated distractors BEFORE applying any keyword boost (ADR-004).
+        # 1. Check associated distractors BEFORE applying any keyword boost (ADR-004),
+        #    incorporating directional/comparative token order for swapped-order distractors
+        #    (where mean-pooled bi-encoders like MiniLM assign near-identical bag-of-words vectors).
         associated = [
             d for d in distractors if d.parent_point_id == point.point_id or d.parent_point_id is None
         ]
+        swapped_Order_contra_spans: set[int] = set()
         best_distractor: RubricItem | None = None
         best_d_raw_sim = float("-inf")
         best_d_span = ""
+        forced_directional_distractor = False
+
         for distractor in associated:
             d_vec = _vec_for(distractor)
             d_sims = span_vecs @ d_vec
-            d_idx = int(np.argmax(d_sims))
-            d_val = float(d_sims[d_idx])
-            if d_val > best_d_raw_sim:
-                best_d_raw_sim = d_val
-                best_distractor = distractor
-                best_d_span = spans[d_idx]
+            swapped_pairs = _extract_swapped_pairs(point.text, distractor.text)
 
-        if (
-            best_distractor is not None
-            and best_d_raw_sim > best_raw_sim
-            and best_d_raw_sim >= config.sim_half
+            if swapped_pairs:
+                # Filter out spans that explicitly follow the CORRECT rubric direction (+1),
+                # and detect spans that explicitly follow the REVERSED distractor direction (-1).
+                for s_idx, sp in enumerate(spans):
+                    if is_multi_sentence and sp == normalized_full:
+                        continue
+                    order_dir = _check_directional_order(sp, swapped_pairs)
+                    d_val = float(d_sims[s_idx])
+                    if order_dir == 1:
+                        continue
+                    if order_dir == -1:
+                        swapped_Order_contra_spans.add(s_idx)
+                        if d_val >= config.sim_half and d_val > best_d_raw_sim:
+                            best_d_raw_sim = d_val
+                            best_distractor = distractor
+                            best_d_span = sp
+                            forced_directional_distractor = True
+                    elif d_val > best_d_raw_sim:
+                        best_d_raw_sim = d_val
+                        best_distractor = distractor
+                        best_d_span = sp
+            else:
+                d_idx = int(np.argmax(d_sims))
+                d_val = float(d_sims[d_idx])
+                if d_val > best_d_raw_sim:
+                    best_d_raw_sim = d_val
+                    best_distractor = distractor
+                    best_d_span = spans[d_idx]
+
+        # Exclude reversed-direction spans from affirmative candidates for `point`.
+        if swapped_Order_contra_spans:
+            affirm_Without_rev = [i for i in affirm_indices if i not in swapped_Order_contra_spans]
+            best_affirm_idx = (
+                max(affirm_Without_rev, key=lambda i: float(raw_sims[i]))
+                if affirm_Without_rev
+                else -1
+            )
+            best_affirm_sim = (
+                float(raw_sims[best_affirm_idx]) if best_affirm_idx >= 0 else float("-inf")
+            )
+            best_affirm_span = spans[best_affirm_idx] if best_affirm_idx >= 0 else ""
+
+        if best_distractor is not None and best_d_raw_sim >= config.sim_half and (
+            best_d_raw_sim > best_raw_sim
+            or (forced_directional_distractor and best_d_raw_sim >= best_affirm_sim - 0.05)
         ):
             clamped_d_sim = float(np.clip(best_d_raw_sim, 0.0, 1.0))
             _add_unique(answer_flags, "distractor_matched")

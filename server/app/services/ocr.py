@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
 from PIL import Image
+
+_IAM_ARTIFACT_TOKEN_RE = re.compile(r'(?:^|\s)(?:#+|"+)(?=\s|$)')
+_LEADING_NOISE_QUOTE_RE = re.compile(r'^[\s"\'`]+')
+_TRAILING_NOISE_QUOTE_RE = re.compile(r'[\s"\'`]+$')
+
+
+def clean_trocr_line_text(raw_text: str) -> str:
+    """Strip IAM dataset strikethrough '#' tokens and unmatched outer margin quote artifacts."""
+    text = _IAM_ARTIFACT_TOKEN_RE.sub(" ", raw_text)
+    if text.count('"') % 2 == 1:
+        text = text.replace('"', " ")
+    text = _LEADING_NOISE_QUOTE_RE.sub("", text)
+    text = _TRAILING_NOISE_QUOTE_RE.sub("", text)
+    return " ".join(text.split()).strip()
 
 
 @dataclass
@@ -50,7 +65,7 @@ class TrOCROCRService:
 
     def __init__(
         self,
-        model_name: str = "microsoft/trocr-small-handwritten",
+        model_name: str = "microsoft/trocr-base-handwritten",
         device: str | None = None,
         batch_size: int = 8,
     ) -> None:
@@ -135,7 +150,7 @@ class TrOCROCRService:
                 step_probs = [torch.softmax(step_logits.float(), dim=-1) for step_logits in scores]
 
                 for b_idx, raw_decoded in enumerate(decoded_list):
-                    decoded = raw_decoded.strip()
+                    decoded = clean_trocr_line_text(raw_decoded)
                     token_probs: list[float] = []
                     if num_steps > 0:
                         gen_ids = outputs.sequences[b_idx, -num_steps:]
@@ -156,6 +171,15 @@ class TrOCROCRService:
 
         if not line_texts:
             return OCRResult(text="", confidence=0.0, line_texts=[], line_confidences=[])
+
+        # Filter ultra-low-confidence (<0.22) edge-speckle hallucinations when real text lines (>=0.40) exist.
+        if len(line_texts) >= 2 and sum(1 for c in line_confidences if c >= 0.40) >= 2:
+            filtered = [
+                (t, c) for t, c in zip(line_texts, line_confidences) if c >= 0.22
+            ]
+            if filtered:
+                line_texts = [t for t, _ in filtered]
+                line_confidences = [c for _, c in filtered]
 
         full_text = " ".join(line_texts)
         mean_conf = float(np.clip(np.mean(line_confidences), 0.0, 1.0))

@@ -16,10 +16,12 @@ class AnswerCropResult {
     required this.normalizedCrop,
     required this.width,
     required this.height,
+    this.fineAngleDegrees = 0.0,
   });
 
   final String croppedFilePath;
   final int quarterTurns;
+  final double fineAngleDegrees;
   final Rect normalizedCrop;
   final int width;
   final int height;
@@ -168,13 +170,22 @@ Rect fitScreenRectInsideBounds(
   return Rect.fromLTWH(left, top, w, h);
 }
 
-/// Applies [quarterTurns] clockwise 90° canvas transform mapping `src` into `[0, orientedW] x [0, orientedH]`.
+/// Applies [fineAngleDegrees] slight tilt around `([orientedW]/2, [orientedH]/2)` followed by
+/// [quarterTurns] clockwise 90° canvas transform mapping `src` into `[0, orientedW] x [0, orientedH]`.
 void applyQuarterTurnsCanvasTransform(
   Canvas canvas,
   int quarterTurns,
   double orientedW,
-  double orientedH,
-) {
+  double orientedH, {
+  double fineAngleDegrees = 0.0,
+}) {
+  if (fineAngleDegrees.abs() > 1e-4) {
+    final cx = orientedW / 2.0;
+    final cy = orientedH / 2.0;
+    canvas.translate(cx, cy);
+    canvas.rotate(fineAngleDegrees * math.pi / 180.0);
+    canvas.translate(-cx, -cy);
+  }
   final t = ((quarterTurns % 4) + 4) % 4;
   switch (t) {
     case 1:
@@ -194,11 +205,12 @@ void applyQuarterTurnsCanvasTransform(
   }
 }
 
-/// Hardware-accelerated rotation + crop renderer producing an exact [ui.Image].
+/// Hardware-accelerated rotation (+90°/-90° + fine straighten angle) + crop renderer producing an exact [ui.Image].
 Future<ui.Image> renderRotatedCroppedUiImage(
   ui.Image src, {
   required int quarterTurns,
   required Rect normalizedCrop,
+  double fineAngleDegrees = 0.0,
   int maxOutputDimension = 2200,
 }) async {
   final t = ((quarterTurns % 4) + 4) % 4;
@@ -229,6 +241,12 @@ Future<ui.Image> renderRotatedCroppedUiImage(
     Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
   );
 
+  // Fill backdrop with paper-white so tilted corners never introduce dark triangles for OCR thresholding.
+  canvas.drawRect(
+    Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+    Paint()..color = const Color(0xFFFFFFFF),
+  );
+
   canvas.scale(outScale, outScale);
   canvas.translate(-cropX, -cropY);
   applyQuarterTurnsCanvasTransform(
@@ -236,6 +254,7 @@ Future<ui.Image> renderRotatedCroppedUiImage(
     t,
     oriented.width,
     oriented.height,
+    fineAngleDegrees: fineAngleDegrees,
   );
   canvas.drawImage(
     src,
@@ -268,6 +287,7 @@ class AnswerCropperScreen extends StatefulWidget {
     super.key,
     required this.sourcePath,
     this.initialQuarterTurns = 0,
+    this.initialFineAngleDegrees = 0.0,
     this.initialNormalizedCrop,
     this.outputDirectory,
     this.preloadedImage,
@@ -275,6 +295,7 @@ class AnswerCropperScreen extends StatefulWidget {
 
   final String sourcePath;
   final int initialQuarterTurns;
+  final double initialFineAngleDegrees;
   final Rect? initialNormalizedCrop;
   final Directory? outputDirectory;
   final ui.Image? preloadedImage;
@@ -287,6 +308,8 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
   static const double _viewportPadding = 18.0;
   static const double _minZoom = 1.0;
   static const double _maxZoom = 6.0;
+  static const double _minFineAngle = -30.0;
+  static const double _maxFineAngle = 30.0;
   static const Rect _fullNorm = Rect.fromLTRB(0.0, 0.0, 1.0, 1.0);
 
   ui.Image? _image;
@@ -296,6 +319,7 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
   String? _error;
 
   late int _quarterTurns;
+  late double _fineAngleDegrees;
   late Rect _cropNorm;
   late bool _customSubCrop;
 
@@ -315,6 +339,9 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
   void initState() {
     super.initState();
     _quarterTurns = ((widget.initialQuarterTurns % 4) + 4) % 4;
+    _fineAngleDegrees = widget.initialFineAngleDegrees
+        .clamp(_minFineAngle, _maxFineAngle)
+        .toDouble();
     if (widget.initialNormalizedCrop != null) {
       _cropNorm = widget.initialNormalizedCrop!;
       final c = _cropNorm;
@@ -386,10 +413,16 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
   void _resetZoomAndFullCrop() {
     setState(() {
       _zoom = 1.0;
+      _fineAngleDegrees = 0.0;
       _panOffset = Offset.zero;
       _customSubCrop = false;
       _cropNorm = _fullNorm;
     });
+  }
+
+  String _formatFineAngle(double deg) {
+    if (deg.abs() < 0.05) return '0.0°';
+    return '${deg > 0 ? '+' : ''}${deg.toStringAsFixed(1)}°';
   }
 
   /// Zooms to [targetZoom] keeping [anchorScreenPoint] stationary over the same image pixel,
@@ -668,6 +701,7 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
       final rendered = await renderRotatedCroppedUiImage(
         src,
         quarterTurns: _quarterTurns,
+        fineAngleDegrees: _fineAngleDegrees,
         normalizedCrop: _cropNorm,
       );
       final byteData = await rendered.toByteData(
@@ -693,6 +727,7 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
         AnswerCropResult(
           croppedFilePath: outPath,
           quarterTurns: _quarterTurns,
+          fineAngleDegrees: _fineAngleDegrees,
           normalizedCrop: _cropNorm,
           width: outW,
           height: outH,
@@ -739,7 +774,8 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
             const Text('Rotate, Scale & Crop'),
             if (oriented != null)
               Text(
-                '$estW × $estH px · ${isLandscape ? 'Landscape' : 'Portrait'} · ${_zoom.toStringAsFixed(1)}×',
+                '$estW × $estH px · ${isLandscape ? 'Landscape' : 'Portrait'} · ${_zoom.toStringAsFixed(1)}×'
+                '${_fineAngleDegrees.abs() >= 0.05 ? ' · ${_formatFineAngle(_fineAngleDegrees)}' : ''}',
                 style: const TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w500,
@@ -843,6 +879,7 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
                                   painter: _CropCanvasPainter(
                                     image: img,
                                     quarterTurns: _quarterTurns,
+                                    fineAngleDegrees: _fineAngleDegrees,
                                     orientedSize: orientedSz,
                                     displayRect: _lastDisplayRect,
                                     cropNorm: _cropNorm,
@@ -866,6 +903,105 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            // Fine-Angle Straighten Slider (-30° to +30°, 0.5° precision, tap angle badge to snap 0°)
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.straighten_rounded,
+                                  size: 18,
+                                  color: Color(0xFFCBD5E1),
+                                ),
+                                const SizedBox(width: 6),
+                                InkWell(
+                                  key: const Key('fine_angle_reset_badge'),
+                                  borderRadius: BorderRadius.circular(4),
+                                  onTap: _saving
+                                      ? null
+                                      : () => setState(
+                                            () => _fineAngleDegrees = 0.0,
+                                          ),
+                                  child: SizedBox(
+                                    width: 46,
+                                    child: Text(
+                                      _formatFineAngle(_fineAngleDegrees),
+                                      style: TextStyle(
+                                        fontSize: 12.0,
+                                        fontWeight: FontWeight.w700,
+                                        color: _fineAngleDegrees.abs() >= 0.05
+                                            ? AppColors.tealSoft
+                                            : Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      activeTrackColor: AppColors.tealSoft,
+                                      inactiveTrackColor:
+                                          const Color(0xFF334155),
+                                      thumbColor: Colors.white,
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
+                                        overlayRadius: 14,
+                                      ),
+                                      trackHeight: 3.0,
+                                    ),
+                                    child: Slider(
+                                      key: const Key('fine_angle_slider'),
+                                      value: _fineAngleDegrees.clamp(
+                                        _minFineAngle,
+                                        _maxFineAngle,
+                                      ),
+                                      min: _minFineAngle,
+                                      max: _maxFineAngle,
+                                      divisions: 120,
+                                      onChanged: _saving
+                                          ? null
+                                          : (val) {
+                                              // Snap within ±0.35° of 0° for effortless horizontal alignment
+                                              final snapped =
+                                                  val.abs() < 0.35
+                                                      ? 0.0
+                                                      : (val * 2).round() / 2.0;
+                                              setState(
+                                                () =>
+                                                    _fineAngleDegrees = snapped,
+                                              );
+                                            },
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 46,
+                                  child: TextButton(
+                                    style: TextButton.styleFrom(
+                                      foregroundColor:
+                                          _fineAngleDegrees.abs() >= 0.05
+                                              ? AppColors.tealSoft
+                                              : const Color(0xFF64748B),
+                                      minimumSize: const Size(0, 28),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                      ),
+                                    ),
+                                    onPressed: (_saving ||
+                                            _fineAngleDegrees.abs() < 0.05)
+                                        ? null
+                                        : () => setState(
+                                              () => _fineAngleDegrees = 0.0,
+                                            ),
+                                    child: const Text(
+                                      '0°',
+                                      style: TextStyle(
+                                        fontSize: 12.0,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                             // 1-Handed Scale / Zoom Slider
                             Row(
                               children: [
@@ -900,6 +1036,7 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
                                       trackHeight: 3.5,
                                     ),
                                     child: Slider(
+                                      key: const Key('zoom_scale_slider'),
                                       value: _zoom.clamp(_minZoom, _maxZoom),
                                       min: _minZoom,
                                       max: _maxZoom,
@@ -1019,6 +1156,7 @@ class _CropCanvasPainter extends CustomPainter {
   const _CropCanvasPainter({
     required this.image,
     required this.quarterTurns,
+    required this.fineAngleDegrees,
     required this.orientedSize,
     required this.displayRect,
     required this.cropNorm,
@@ -1026,6 +1164,7 @@ class _CropCanvasPainter extends CustomPainter {
 
   final ui.Image image;
   final int quarterTurns;
+  final double fineAngleDegrees;
   final Size orientedSize;
   final Rect displayRect;
   final Rect cropNorm;
@@ -1038,7 +1177,7 @@ class _CropCanvasPainter extends CustomPainter {
       return;
     }
 
-    // 1. Draw oriented & zoomed image into displayRect
+    // 1. Draw oriented, fine-tilted & zoomed image into displayRect
     canvas.save();
     canvas.translate(displayRect.left, displayRect.top);
     final previewScale = displayRect.width / orientedSize.width;
@@ -1048,6 +1187,7 @@ class _CropCanvasPainter extends CustomPainter {
       quarterTurns,
       orientedSize.width,
       orientedSize.height,
+      fineAngleDegrees: fineAngleDegrees,
     );
     canvas.drawImage(
       image,
@@ -1071,7 +1211,7 @@ class _CropCanvasPainter extends CustomPainter {
       Paint()..color = Colors.black.withValues(alpha: 0.60),
     );
 
-    // 3. Rule-of-thirds guide grid
+    // 3. Rule-of-thirds guide grid (+ fine horizontal straighten guides when tilted)
     final gridPaint = Paint()
       ..color = Colors.white.withValues(alpha: 0.28)
       ..strokeWidth = 1.0;
@@ -1088,6 +1228,19 @@ class _CropCanvasPainter extends CustomPainter {
         Offset(cropRect.right, gy),
         gridPaint,
       );
+    }
+    if (fineAngleDegrees.abs() >= 0.05) {
+      final fineGuidePaint = Paint()
+        ..color = AppColors.tealSoft.withValues(alpha: 0.35)
+        ..strokeWidth = 0.8;
+      for (int i = 1; i <= 5; i++) {
+        final gy = cropRect.top + (cropRect.height * i / 6.0);
+        canvas.drawLine(
+          Offset(cropRect.left, gy),
+          Offset(cropRect.right, gy),
+          fineGuidePaint,
+        );
+      }
     }
 
     // 4. Crisp crop border
@@ -1189,6 +1342,7 @@ class _CropCanvasPainter extends CustomPainter {
   bool shouldRepaint(covariant _CropCanvasPainter oldDelegate) {
     return oldDelegate.image != image ||
         oldDelegate.quarterTurns != quarterTurns ||
+        oldDelegate.fineAngleDegrees != fineAngleDegrees ||
         oldDelegate.displayRect != displayRect ||
         oldDelegate.cropNorm != cropNorm;
   }
