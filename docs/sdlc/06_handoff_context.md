@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Current Project State (63/63 Automated Tests Passing & APK Rebuilt)
+## 1. Current Project State (65/65 Automated Tests Passing & APK Rebuilt)
 
 - **Backend & Offline AI (`server/`):**
   - Python `3.11.18` venv at `server/.venv` + `server/pyproject.toml` (`pytest` & markers configured)
@@ -19,11 +19,11 @@
 - **Flutter Mobile App (`mobile/`):**
   - Flutter `3.50.1`, OpenJDK `17`, standalone `/opt/homebrew/share/android-commandlinetools` (`-Xmx2G` Gradle cap, zero Android Studio / Emulator)
   - **13 Teacher Workflow, Cropping & Analytics Screens:**
-    - **New `AnswerCropperScreen`:** Native Flutter `dart:ui` 4-corner/4-edge free-aspect cropper with `-90°` / `+90°` rotation that swaps portrait ↔ landscape bounds cleanly (`BoxFit.contain` 0% clipping, fixing `uCrop`'s 90°-rotation zoom-clipping bug) and preserves the original uncropped photo across repeated **Rotate / Crop** edits
+    - **New `AnswerCropperScreen`:** Native Flutter `dart:ui` 4-corner/4-edge free-aspect cropper with **`1.0×–6.0×` focal-point 2-finger pinch-to-zoom scaling, 1-handed zoom slider, zoomed-photo panning**, and `-90°` / `+90°` rotation that swaps portrait ↔ landscape bounds cleanly (`BoxFit.contain` 0% clipping) while preserving the original uncropped photo across repeated **Rotate / Crop** edits
     - Upgraded `ExamsScreen`, `ExamHubScreen` (live cross-tab workspace sync), `StudentsScreen` (edit + **Bulk CSV Import**), `QuestionsScreen` (edit), `RubricEditorScreen` (**Test Rubric Dry-Run Sandbox**), `CaptureScreen` (searchable student sheet with graded badges, duplicate-answer guard, temp-file cleanup, **Auto-next ungraded student** batch mode), `ReviewScreen` (**pinch-to-zoom `InteractiveViewer` + full-screen zoom**, unsaved-transcript guard, reset-to-raw, `±0.5` override chips, `Authorization` header image loading with zero `?token=` URL leakage), `QueueScreen`, `ResultsScreen` (**Batch Confirm Unflagged** + Summary & Question-Matrix CSV export)
     - **New `StudentScriptScreen`:** Per-student `Q1..Qn` answer booklet allowing inspection, re-grading, retaking, or deleting confirmed/overridden answers and 1-tap capture of missing questions
     - **New `AnalyticsScreen`:** Class mean/median/range KPIs, score-band distribution, per-question accuracy, AI-vs-Teacher MAE, and **Misconception Radar**
-  - **`0` analyzer errors/warnings** (all widget/color deprecations cleared) and **`21 / 21` Flutter unit, pixel-rotation & widget tests passing**
+  - **`0` analyzer errors/warnings** (all widget/color deprecations cleared) and **`23 / 23` Flutter unit, pixel-rotation, pinch-scale & widget tests passing**
   - Updated standalone APK compiled at `releases/SmartEvaluator-v1.0-release.apk`
 - **CI/CD & Scripts:**
   - `scripts/run_all_checks.sh` runs all 58 local checks (`pytest` + `flutter analyze` + `flutter test`) in one command; GitHub Actions template saved at `docs/ci/github-actions-ci.yml` (enable anytime after `gh auth refresh -h github.com -s workflow` by copying to `.github/workflows/ci.yml`)

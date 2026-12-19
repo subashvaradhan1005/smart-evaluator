@@ -62,11 +62,11 @@ Rect rotateNormalizedRectCcw(Rect r) {
 }
 
 /// Computes `BoxFit.contain` destination rect inside [viewport] with [padding] margin
-/// so 100% of a portrait or landscape photo is always visible after any 90° rotation.
+/// so 100% of a portrait or landscape photo is visible at `1.0x` zoom.
 Rect computeFittedImageRect(
   Size viewport,
   Size orientedImage, {
-  double padding = 20.0,
+  double padding = 18.0,
 }) {
   final availW = math.max(1.0, viewport.width - padding * 2);
   final availH = math.max(1.0, viewport.height - padding * 2);
@@ -82,6 +82,90 @@ Rect computeFittedImageRect(
   final left = (viewport.width - fittedW) / 2.0;
   final top = (viewport.height - fittedH) / 2.0;
   return Rect.fromLTWH(left, top, fittedW, fittedH);
+}
+
+/// Clamps [rawPan] so the scaled image of [displaySize] can reach every edge inside
+/// [safeBounds] without drifting off-screen, snapping to 0 on axes smaller than [safeBounds].
+Offset clampZoomPanOffset(
+  Offset rawPan,
+  Rect safeBounds,
+  Size displaySize,
+) {
+  final maxPanX = displaySize.width > safeBounds.width
+      ? (displaySize.width - safeBounds.width) / 2.0
+      : 0.0;
+  final maxPanY = displaySize.height > safeBounds.height
+      ? (displaySize.height - safeBounds.height) / 2.0
+      : 0.0;
+  return Offset(
+    rawPan.dx.clamp(-maxPanX, maxPanX),
+    rawPan.dy.clamp(-maxPanY, maxPanY),
+  );
+}
+
+/// Computes the zoomed & panned screen-space display rect of the oriented image.
+Rect computeZoomedDisplayRect(
+  Rect baseRect,
+  double zoom,
+  Offset panOffset,
+) {
+  return Rect.fromCenter(
+    center: baseRect.center + panOffset,
+    width: baseRect.width * zoom,
+    height: baseRect.height * zoom,
+  );
+}
+
+/// Maps a normalized `[0..1]` rect into screen coordinates on [displayRect].
+Rect normalizedToScreenRect(Rect norm, Rect displayRect) {
+  return Rect.fromLTRB(
+    displayRect.left + norm.left * displayRect.width,
+    displayRect.top + norm.top * displayRect.height,
+    displayRect.left + norm.right * displayRect.width,
+    displayRect.top + norm.bottom * displayRect.height,
+  );
+}
+
+/// Maps a screen-space rect back into normalized `[0..1]` image coordinates on [displayRect].
+Rect screenToNormalizedRect(Rect screenRect, Rect displayRect) {
+  if (displayRect.width <= 0 || displayRect.height <= 0) {
+    return const Rect.fromLTRB(0, 0, 1, 1);
+  }
+  final l = ((screenRect.left - displayRect.left) / displayRect.width)
+      .clamp(0.0, 0.99);
+  final t = ((screenRect.top - displayRect.top) / displayRect.height)
+      .clamp(0.0, 0.99);
+  final r = ((screenRect.right - displayRect.left) / displayRect.width)
+      .clamp(l + 0.01, 1.0);
+  final b = ((screenRect.bottom - displayRect.top) / displayRect.height)
+      .clamp(t + 0.01, 1.0);
+  return Rect.fromLTRB(l, t, r, b);
+}
+
+/// Computes the normalized `[0..1]` portion of [displayRect] currently visible inside [safeBounds].
+Rect computeVisibleNormalizedRect(Rect displayRect, Rect safeBounds) {
+  final visibleScreen = displayRect.intersect(safeBounds);
+  if (visibleScreen.width <= 0 || visibleScreen.height <= 0) {
+    return const Rect.fromLTRB(0, 0, 1, 1);
+  }
+  return screenToNormalizedRect(visibleScreen, displayRect);
+}
+
+/// Fits [candidate] inside [bounds] (translating first to preserve size, then clamping).
+Rect fitScreenRectInsideBounds(
+  Rect candidate,
+  Rect bounds, {
+  double minDimension = 40.0,
+}) {
+  final w = candidate.width
+      .clamp(math.min(minDimension, bounds.width), bounds.width)
+      .toDouble();
+  final h = candidate.height
+      .clamp(math.min(minDimension, bounds.height), bounds.height)
+      .toDouble();
+  final left = candidate.left.clamp(bounds.left, bounds.right - w).toDouble();
+  final top = candidate.top.clamp(bounds.top, bounds.bottom - h).toDouble();
+  return Rect.fromLTWH(left, top, w, h);
 }
 
 /// Applies [quarterTurns] clockwise 90° canvas transform mapping `src` into `[0, orientedW] x [0, orientedH]`.
@@ -175,7 +259,8 @@ enum _DragHandle {
   bottom,
   left,
   right,
-  move,
+  interior,
+  pinchScalePan,
 }
 
 class AnswerCropperScreen extends StatefulWidget {
@@ -185,43 +270,74 @@ class AnswerCropperScreen extends StatefulWidget {
     this.initialQuarterTurns = 0,
     this.initialNormalizedCrop,
     this.outputDirectory,
+    this.preloadedImage,
   });
 
   final String sourcePath;
   final int initialQuarterTurns;
   final Rect? initialNormalizedCrop;
   final Directory? outputDirectory;
+  final ui.Image? preloadedImage;
 
   @override
   State<AnswerCropperScreen> createState() => _AnswerCropperScreenState();
 }
 
 class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
+  static const double _viewportPadding = 18.0;
+  static const double _minZoom = 1.0;
+  static const double _maxZoom = 6.0;
+  static const Rect _fullNorm = Rect.fromLTRB(0.0, 0.0, 1.0, 1.0);
+
   ui.Image? _image;
+  bool _ownsImage = true;
   bool _loading = true;
   bool _saving = false;
   String? _error;
 
   late int _quarterTurns;
   late Rect _cropNorm;
+  late bool _customSubCrop;
+
+  double _zoom = 1.0;
+  Offset _panOffset = Offset.zero;
 
   _DragHandle _activeHandle = _DragHandle.none;
-  Offset? _lastPanPos;
-  Rect _lastImageRect = Rect.zero;
+  double _gestureStartZoom = 1.0;
+  Offset? _lastFocalPoint;
 
-  static const Rect _defaultCrop = Rect.fromLTRB(0.03, 0.03, 0.97, 0.97);
+  Size _lastViewport = Size.zero;
+  Rect _lastSafeBounds = Rect.zero;
+  Rect _lastBaseRect = Rect.zero;
+  Rect _lastDisplayRect = Rect.zero;
 
   @override
   void initState() {
     super.initState();
     _quarterTurns = ((widget.initialQuarterTurns % 4) + 4) % 4;
-    _cropNorm = widget.initialNormalizedCrop ?? _defaultCrop;
-    _decodeSource();
+    if (widget.initialNormalizedCrop != null) {
+      _cropNorm = widget.initialNormalizedCrop!;
+      final c = _cropNorm;
+      _customSubCrop =
+          c.left > 0.01 || c.top > 0.01 || c.right < 0.99 || c.bottom < 0.99;
+    } else {
+      _cropNorm = _fullNorm;
+      _customSubCrop = false;
+    }
+    if (widget.preloadedImage != null) {
+      _image = widget.preloadedImage;
+      _ownsImage = false;
+      _loading = false;
+    } else {
+      _decodeSource();
+    }
   }
 
   @override
   void dispose() {
-    _image?.dispose();
+    if (_ownsImage) {
+      _image?.dispose();
+    }
     super.dispose();
   }
 
@@ -251,20 +367,81 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
   void _rotateCw() {
     setState(() {
       _quarterTurns = (_quarterTurns + 1) % 4;
-      _cropNorm = rotateNormalizedRectCw(_cropNorm);
+      _zoom = 1.0;
+      _panOffset = Offset.zero;
+      _cropNorm = _customSubCrop ? rotateNormalizedRectCw(_cropNorm) : _fullNorm;
     });
   }
 
   void _rotateCcw() {
     setState(() {
       _quarterTurns = (_quarterTurns + 3) % 4;
-      _cropNorm = rotateNormalizedRectCcw(_cropNorm);
+      _zoom = 1.0;
+      _panOffset = Offset.zero;
+      _cropNorm =
+          _customSubCrop ? rotateNormalizedRectCcw(_cropNorm) : _fullNorm;
     });
   }
 
-  void _selectFullPhoto() {
+  void _resetZoomAndFullCrop() {
     setState(() {
-      _cropNorm = const Rect.fromLTRB(0.0, 0.0, 1.0, 1.0);
+      _zoom = 1.0;
+      _panOffset = Offset.zero;
+      _customSubCrop = false;
+      _cropNorm = _fullNorm;
+    });
+  }
+
+  /// Zooms to [targetZoom] keeping [anchorScreenPoint] stationary over the same image pixel,
+  /// and keeps the crop frame visible inside `_lastSafeBounds`.
+  void _applyZoomAnchored(double targetZoom, Offset anchorScreenPoint) {
+    if (_lastBaseRect.isEmpty || _lastDisplayRect.isEmpty) {
+      setState(() => _zoom = targetZoom.clamp(_minZoom, _maxZoom));
+      return;
+    }
+
+    final newZoom = targetZoom.clamp(_minZoom, _maxZoom);
+    final oldDisp = _lastDisplayRect;
+    final prevScreenCrop = normalizedToScreenRect(_cropNorm, oldDisp);
+
+    final u = ((anchorScreenPoint.dx - oldDisp.left) / oldDisp.width)
+        .clamp(0.0, 1.0);
+    final v = ((anchorScreenPoint.dy - oldDisp.top) / oldDisp.height)
+        .clamp(0.0, 1.0);
+
+    final newW = _lastBaseRect.width * newZoom;
+    final newH = _lastBaseRect.height * newZoom;
+    final newLeft = anchorScreenPoint.dx - u * newW;
+    final newTop = anchorScreenPoint.dy - v * newH;
+    final rawPan =
+        Offset(newLeft + newW / 2.0, newTop + newH / 2.0) - _lastBaseRect.center;
+    final clampedPan = clampZoomPanOffset(
+      rawPan,
+      _lastSafeBounds,
+      Size(newW, newH),
+    );
+    final newDisp = computeZoomedDisplayRect(
+      _lastBaseRect,
+      newZoom,
+      clampedPan,
+    );
+
+    Rect nextCropNorm;
+    if (!_customSubCrop) {
+      nextCropNorm = computeVisibleNormalizedRect(newDisp, _lastSafeBounds);
+    } else {
+      final visibleBounds = newDisp.intersect(_lastSafeBounds);
+      final fittedScreen = fitScreenRectInsideBounds(
+        prevScreenCrop,
+        visibleBounds,
+      );
+      nextCropNorm = screenToNormalizedRect(fittedScreen, newDisp);
+    }
+
+    setState(() {
+      _zoom = newZoom;
+      _panOffset = clampedPan;
+      _cropNorm = nextCropNorm;
     });
   }
 
@@ -305,92 +482,181 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
       return _DragHandle.right;
     }
 
-    if (cropScreen.contains(pos)) {
-      return _DragHandle.move;
-    }
-    return _DragHandle.none;
+    return _DragHandle.interior;
   }
 
-  void _onPanStart(DragStartDetails details) {
-    if (_lastImageRect.isEmpty) return;
-    final cropScreen = Rect.fromLTRB(
-      _lastImageRect.left + _cropNorm.left * _lastImageRect.width,
-      _lastImageRect.top + _cropNorm.top * _lastImageRect.height,
-      _lastImageRect.left + _cropNorm.right * _lastImageRect.width,
-      _lastImageRect.top + _cropNorm.bottom * _lastImageRect.height,
-    );
-    _activeHandle = _hitTestHandle(details.localPosition, cropScreen);
-    _lastPanPos = details.localPosition;
-  }
+  void _onScaleStart(ScaleStartDetails details) {
+    if (_lastDisplayRect.isEmpty) return;
+    _gestureStartZoom = _zoom;
+    _lastFocalPoint = details.localFocalPoint;
 
-  void _onPanUpdate(DragUpdateDetails details) {
-    if (_activeHandle == _DragHandle.none ||
-        _lastPanPos == null ||
-        _lastImageRect.width <= 1 ||
-        _lastImageRect.height <= 1) {
+    if (details.pointerCount >= 2) {
+      _activeHandle = _DragHandle.pinchScalePan;
       return;
     }
-    final delta = details.localPosition - _lastPanPos!;
-    _lastPanPos = details.localPosition;
+    final cropScreen = normalizedToScreenRect(_cropNorm, _lastDisplayRect);
+    _activeHandle = _hitTestHandle(details.localFocalPoint, cropScreen);
+  }
 
-    final dx = delta.dx / _lastImageRect.width;
-    final dy = delta.dy / _lastImageRect.height;
+  void _onScaleUpdate(ScaleUpdateDetails details) {
+    if (_lastBaseRect.isEmpty ||
+        _lastDisplayRect.isEmpty ||
+        _lastFocalPoint == null) {
+      return;
+    }
 
-    const minSize = 0.08;
-    double l = _cropNorm.left;
-    double t = _cropNorm.top;
-    double r = _cropNorm.right;
-    double b = _cropNorm.bottom;
+    final prevFocal = _lastFocalPoint!;
+    final curFocal = details.localFocalPoint;
+    _lastFocalPoint = curFocal;
+
+    // 1. Multi-touch pinch-to-zoom + 2-finger pan
+    if (details.pointerCount >= 2 ||
+        _activeHandle == _DragHandle.pinchScalePan) {
+      _activeHandle = _DragHandle.pinchScalePan;
+      final newZoom =
+          (_gestureStartZoom * details.scale).clamp(_minZoom, _maxZoom);
+      final oldDisp = _lastDisplayRect;
+      final prevScreenCrop = normalizedToScreenRect(_cropNorm, oldDisp);
+
+      final u = ((prevFocal.dx - oldDisp.left) / oldDisp.width).clamp(0.0, 1.0);
+      final v = ((prevFocal.dy - oldDisp.top) / oldDisp.height).clamp(0.0, 1.0);
+
+      final newW = _lastBaseRect.width * newZoom;
+      final newH = _lastBaseRect.height * newZoom;
+      final newLeft = curFocal.dx - u * newW;
+      final newTop = curFocal.dy - v * newH;
+      final rawPan = Offset(newLeft + newW / 2.0, newTop + newH / 2.0) -
+          _lastBaseRect.center;
+      final clampedPan = clampZoomPanOffset(
+        rawPan,
+        _lastSafeBounds,
+        Size(newW, newH),
+      );
+      final newDisp = computeZoomedDisplayRect(
+        _lastBaseRect,
+        newZoom,
+        clampedPan,
+      );
+
+      Rect nextCropNorm;
+      if (!_customSubCrop) {
+        nextCropNorm = computeVisibleNormalizedRect(newDisp, _lastSafeBounds);
+      } else {
+        final visBounds = newDisp.intersect(_lastSafeBounds);
+        final fittedScreen = fitScreenRectInsideBounds(
+          prevScreenCrop,
+          visBounds,
+        );
+        nextCropNorm = screenToNormalizedRect(fittedScreen, newDisp);
+      }
+
+      setState(() {
+        _zoom = newZoom;
+        _panOffset = clampedPan;
+        _cropNorm = nextCropNorm;
+      });
+      return;
+    }
+
+    // 2. Single-finger drag
+    final delta = curFocal - prevFocal;
+    final oldDisp = _lastDisplayRect;
+    final visScreen = oldDisp.intersect(_lastSafeBounds);
+    if (visScreen.width <= 4 || visScreen.height <= 4) return;
+
+    if (_activeHandle == _DragHandle.interior) {
+      if (_zoom > 1.01) {
+        // Pan the zoomed photo smoothly underneath the crop frame!
+        final prevScreenCrop = normalizedToScreenRect(_cropNorm, oldDisp);
+        final newPan = clampZoomPanOffset(
+          _panOffset + delta,
+          _lastSafeBounds,
+          oldDisp.size,
+        );
+        final newDisp = computeZoomedDisplayRect(
+          _lastBaseRect,
+          _zoom,
+          newPan,
+        );
+        final nextCropNorm = !_customSubCrop
+            ? computeVisibleNormalizedRect(newDisp, _lastSafeBounds)
+            : screenToNormalizedRect(
+                fitScreenRectInsideBounds(
+                  prevScreenCrop,
+                  newDisp.intersect(_lastSafeBounds),
+                ),
+                newDisp,
+              );
+        setState(() {
+          _panOffset = newPan;
+          _cropNorm = nextCropNorm;
+        });
+      } else if (_customSubCrop) {
+        // At 1.0x zoom with a custom sub-crop box, slide the crop box over the photo.
+        final curScreen = normalizedToScreenRect(_cropNorm, oldDisp);
+        final shifted = fitScreenRectInsideBounds(
+          curScreen.shift(delta),
+          visScreen,
+        );
+        setState(() {
+          _cropNorm = screenToNormalizedRect(shifted, oldDisp);
+        });
+      }
+      return;
+    }
+
+    // 3. Single-finger corner / edge handle resize (in screen pixels within visible photo bounds)
+    final cur = normalizedToScreenRect(_cropNorm, oldDisp);
+    final minBox = math.min(44.0, math.min(visScreen.width, visScreen.height) * 0.5);
+    double l = cur.left;
+    double t = cur.top;
+    double r = cur.right;
+    double b = cur.bottom;
 
     switch (_activeHandle) {
       case _DragHandle.topLeft:
-        l = (l + dx).clamp(0.0, r - minSize);
-        t = (t + dy).clamp(0.0, b - minSize);
+        l = (l + delta.dx).clamp(visScreen.left, r - minBox);
+        t = (t + delta.dy).clamp(visScreen.top, b - minBox);
         break;
       case _DragHandle.topRight:
-        r = (r + dx).clamp(l + minSize, 1.0);
-        t = (t + dy).clamp(0.0, b - minSize);
+        r = (r + delta.dx).clamp(l + minBox, visScreen.right);
+        t = (t + delta.dy).clamp(visScreen.top, b - minBox);
         break;
       case _DragHandle.bottomLeft:
-        l = (l + dx).clamp(0.0, r - minSize);
-        b = (b + dy).clamp(t + minSize, 1.0);
+        l = (l + delta.dx).clamp(visScreen.left, r - minBox);
+        b = (b + delta.dy).clamp(t + minBox, visScreen.bottom);
         break;
       case _DragHandle.bottomRight:
-        r = (r + dx).clamp(l + minSize, 1.0);
-        b = (b + dy).clamp(t + minSize, 1.0);
+        r = (r + delta.dx).clamp(l + minBox, visScreen.right);
+        b = (b + delta.dy).clamp(t + minBox, visScreen.bottom);
         break;
       case _DragHandle.top:
-        t = (t + dy).clamp(0.0, b - minSize);
+        t = (t + delta.dy).clamp(visScreen.top, b - minBox);
         break;
       case _DragHandle.bottom:
-        b = (b + dy).clamp(t + minSize, 1.0);
+        b = (b + delta.dy).clamp(t + minBox, visScreen.bottom);
         break;
       case _DragHandle.left:
-        l = (l + dx).clamp(0.0, r - minSize);
+        l = (l + delta.dx).clamp(visScreen.left, r - minBox);
         break;
       case _DragHandle.right:
-        r = (r + dx).clamp(l + minSize, 1.0);
+        r = (r + delta.dx).clamp(l + minBox, visScreen.right);
         break;
-      case _DragHandle.move:
-        final w = r - l;
-        final h = b - t;
-        l = (l + dx).clamp(0.0, 1.0 - w);
-        t = (t + dy).clamp(0.0, 1.0 - h);
-        r = l + w;
-        b = t + h;
-        break;
+      case _DragHandle.interior:
+      case _DragHandle.pinchScalePan:
       case _DragHandle.none:
         break;
     }
 
     setState(() {
-      _cropNorm = Rect.fromLTRB(l, t, r, b);
+      _customSubCrop = true;
+      _cropNorm = screenToNormalizedRect(Rect.fromLTRB(l, t, r, b), oldDisp);
     });
   }
 
-  void _onPanEnd(DragEndDetails _) {
+  void _onScaleEnd(ScaleEndDetails _) {
     _activeHandle = _DragHandle.none;
-    _lastPanPos = null;
+    _lastFocalPoint = null;
   }
 
   Future<void> _applyCrop() async {
@@ -470,10 +736,10 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Rotate & Crop Answer'),
+            const Text('Rotate, Scale & Crop'),
             if (oriented != null)
               Text(
-                '$estW × $estH px · ${isLandscape ? 'Landscape' : 'Portrait'} · ${_quarterTurns * 90}°',
+                '$estW × $estH px · ${isLandscape ? 'Landscape' : 'Portrait'} · ${_zoom.toStringAsFixed(1)}×',
                 style: const TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w500,
@@ -533,24 +799,54 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
                               img.height,
                               _quarterTurns,
                             );
-                            _lastImageRect = computeFittedImageRect(
+                            _lastViewport = viewport;
+                            _lastSafeBounds = Rect.fromLTRB(
+                              _viewportPadding,
+                              _viewportPadding,
+                              math.max(
+                                _viewportPadding + 1,
+                                viewport.width - _viewportPadding,
+                              ),
+                              math.max(
+                                _viewportPadding + 1,
+                                viewport.height - _viewportPadding,
+                              ),
+                            );
+                            _lastBaseRect = computeFittedImageRect(
                               viewport,
                               orientedSz,
-                              padding: 22.0,
+                              padding: _viewportPadding,
                             );
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onPanStart: _onPanStart,
-                              onPanUpdate: _onPanUpdate,
-                              onPanEnd: _onPanEnd,
-                              child: CustomPaint(
-                                size: viewport,
-                                painter: _CropCanvasPainter(
-                                  image: img,
-                                  quarterTurns: _quarterTurns,
-                                  orientedSize: orientedSz,
-                                  imageRect: _lastImageRect,
-                                  cropNorm: _cropNorm,
+                            final clampedPan = clampZoomPanOffset(
+                              _panOffset,
+                              _lastSafeBounds,
+                              Size(
+                                _lastBaseRect.width * _zoom,
+                                _lastBaseRect.height * _zoom,
+                              ),
+                            );
+                            _lastDisplayRect = computeZoomedDisplayRect(
+                              _lastBaseRect,
+                              _zoom,
+                              clampedPan,
+                            );
+
+                            return ClipRect(
+                              child: GestureDetector(
+                                key: const Key('answer_cropper_canvas'),
+                                behavior: HitTestBehavior.opaque,
+                                onScaleStart: _onScaleStart,
+                                onScaleUpdate: _onScaleUpdate,
+                                onScaleEnd: _onScaleEnd,
+                                child: CustomPaint(
+                                  size: viewport,
+                                  painter: _CropCanvasPainter(
+                                    image: img,
+                                    quarterTurns: _quarterTurns,
+                                    orientedSize: orientedSz,
+                                    displayRect: _lastDisplayRect,
+                                    cropNorm: _cropNorm,
+                                  ),
                                 ),
                               ),
                             );
@@ -558,9 +854,9 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
                         ),
                       ),
 
-                      // Bottom rotation & reset controls
+                      // Bottom Scale Slider + Rotation + Reset Controls
                       Container(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                         decoration: const BoxDecoration(
                           color: AppColors.navy,
                           border: Border(
@@ -570,14 +866,84 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text(
-                              'Drag corners or edges freely · Rotate 90° keeps full photo visible',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: Color(0xFF94A3B8),
-                              ),
+                            // 1-Handed Scale / Zoom Slider
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.zoom_in_rounded,
+                                  size: 18,
+                                  color: Color(0xFFCBD5E1),
+                                ),
+                                const SizedBox(width: 6),
+                                SizedBox(
+                                  width: 42,
+                                  child: Text(
+                                    '${_zoom.toStringAsFixed(1)}×',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      activeTrackColor: AppColors.tealSoft,
+                                      inactiveTrackColor:
+                                          const Color(0xFF334155),
+                                      thumbColor: Colors.white,
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
+                                        overlayRadius: 14,
+                                      ),
+                                      trackHeight: 3.5,
+                                    ),
+                                    child: Slider(
+                                      value: _zoom.clamp(_minZoom, _maxZoom),
+                                      min: _minZoom,
+                                      max: _maxZoom,
+                                      onChanged: _saving
+                                          ? null
+                                          : (val) {
+                                              final anchor =
+                                                  !_lastDisplayRect.isEmpty
+                                                      ? normalizedToScreenRect(
+                                                          _cropNorm,
+                                                          _lastDisplayRect,
+                                                        ).center
+                                                      : Offset(
+                                                          _lastViewport.width /
+                                                              2,
+                                                          _lastViewport.height /
+                                                              2,
+                                                        );
+                                              _applyZoomAnchored(val, anchor);
+                                            },
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: AppColors.tealSoft,
+                                    minimumSize: const Size(0, 32),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                  ),
+                                  onPressed:
+                                      _saving ? null : _resetZoomAndFullCrop,
+                                  child: const Text(
+                                    'Reset',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 10),
+                            const SizedBox(height: 6),
                             Row(
                               children: [
                                 Expanded(
@@ -621,27 +987,6 @@ class _AnswerCropperScreenState extends State<AnswerCropperScreen> {
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                  child: OutlinedButton.icon(
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: AppColors.tealSoft,
-                                      side: const BorderSide(
-                                        color: Color(0xFF475569),
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                      ),
-                                    ),
-                                    onPressed:
-                                        _saving ? null : _selectFullPhoto,
-                                    icon: const Icon(
-                                      Icons.crop_free_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text('Full'),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
                                   flex: 2,
                                   child: FilledButton.icon(
                                     style: FilledButton.styleFrom(
@@ -675,28 +1020,28 @@ class _CropCanvasPainter extends CustomPainter {
     required this.image,
     required this.quarterTurns,
     required this.orientedSize,
-    required this.imageRect,
+    required this.displayRect,
     required this.cropNorm,
   });
 
   final ui.Image image;
   final int quarterTurns;
   final Size orientedSize;
-  final Rect imageRect;
+  final Rect displayRect;
   final Rect cropNorm;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (imageRect.isEmpty ||
+    if (displayRect.isEmpty ||
         orientedSize.width <= 0 ||
         orientedSize.height <= 0) {
       return;
     }
 
-    // 1. Draw full oriented image fitted inside imageRect (0% clipping on any rotation)
+    // 1. Draw oriented & zoomed image into displayRect
     canvas.save();
-    canvas.translate(imageRect.left, imageRect.top);
-    final previewScale = imageRect.width / orientedSize.width;
+    canvas.translate(displayRect.left, displayRect.top);
+    final previewScale = displayRect.width / orientedSize.width;
     canvas.scale(previewScale, previewScale);
     applyQuarterTurnsCanvasTransform(
       canvas,
@@ -711,13 +1056,8 @@ class _CropCanvasPainter extends CustomPainter {
     );
     canvas.restore();
 
-    // 2. Darken outside crop box
-    final cropRect = Rect.fromLTRB(
-      imageRect.left + cropNorm.left * imageRect.width,
-      imageRect.top + cropNorm.top * imageRect.height,
-      imageRect.left + cropNorm.right * imageRect.width,
-      imageRect.top + cropNorm.bottom * imageRect.height,
-    );
+    // 2. Darken everything outside the active crop frame
+    final cropRect = normalizedToScreenRect(cropNorm, displayRect);
 
     final outerPath = Path()..addRect(Offset.zero & size);
     final holePath = Path()..addRect(cropRect);
@@ -759,14 +1099,15 @@ class _CropCanvasPainter extends CustomPainter {
         ..strokeWidth = 1.8,
     );
 
-    // 5. Bold teal/white corner L-handles & edge pills
+    // 5. Bold teal/white corner L-handles & edge grip bars
     final handlePaint = Paint()
       ..color = AppColors.tealSoft
       ..style = PaintingStyle.stroke
       ..strokeWidth = 4.0
       ..strokeCap = StrokeCap.round;
 
-    final arm = math.min(20.0, math.min(cropRect.width, cropRect.height) * 0.35);
+    final arm =
+        math.min(22.0, math.min(cropRect.width, cropRect.height) * 0.35);
 
     // Top-left
     canvas.drawLine(
@@ -820,25 +1161,25 @@ class _CropCanvasPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     if (cropRect.width > 56) {
       canvas.drawLine(
-        Offset(cropRect.center.dx - 12, cropRect.top),
-        Offset(cropRect.center.dx + 12, cropRect.top),
+        Offset(cropRect.center.dx - 14, cropRect.top),
+        Offset(cropRect.center.dx + 14, cropRect.top),
         pillPaint,
       );
       canvas.drawLine(
-        Offset(cropRect.center.dx - 12, cropRect.bottom),
-        Offset(cropRect.center.dx + 12, cropRect.bottom),
+        Offset(cropRect.center.dx - 14, cropRect.bottom),
+        Offset(cropRect.center.dx + 14, cropRect.bottom),
         pillPaint,
       );
     }
     if (cropRect.height > 56) {
       canvas.drawLine(
-        Offset(cropRect.left, cropRect.center.dy - 12),
-        Offset(cropRect.left, cropRect.center.dy + 12),
+        Offset(cropRect.left, cropRect.center.dy - 14),
+        Offset(cropRect.left, cropRect.center.dy + 14),
         pillPaint,
       );
       canvas.drawLine(
-        Offset(cropRect.right, cropRect.center.dy - 12),
-        Offset(cropRect.right, cropRect.center.dy + 12),
+        Offset(cropRect.right, cropRect.center.dy - 14),
+        Offset(cropRect.right, cropRect.center.dy + 14),
         pillPaint,
       );
     }
@@ -848,7 +1189,7 @@ class _CropCanvasPainter extends CustomPainter {
   bool shouldRepaint(covariant _CropCanvasPainter oldDelegate) {
     return oldDelegate.image != image ||
         oldDelegate.quarterTurns != quarterTurns ||
-        oldDelegate.imageRect != imageRect ||
+        oldDelegate.displayRect != displayRect ||
         oldDelegate.cropNorm != cropNorm;
   }
 }

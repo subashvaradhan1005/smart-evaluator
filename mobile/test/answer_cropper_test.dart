@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -136,6 +137,102 @@ void main() {
       rightCrop.dispose();
       landscapeSrc.dispose();
       rotatedCcw.dispose();
+    });
+
+    test('zoom scale and pan math reaches every edge and expands back to 1.0x', () {
+      const viewport = Size(390, 680);
+      const safeBounds = Rect.fromLTRB(18, 18, 372, 662);
+      // Portrait photo rotated +90° -> Landscape 1920 x 1080
+      final oriented = orientedImageSize(1080, 1920, 1);
+      final baseRect = computeFittedImageRect(viewport, oriented, padding: 18);
+
+      // At 1.0x zoom, full image is visible -> visibleNorm == [0, 0, 1, 1]
+      final disp1x = computeZoomedDisplayRect(baseRect, 1.0, Offset.zero);
+      final vis1x = computeVisibleNormalizedRect(disp1x, safeBounds);
+      expect(vis1x.left, closeTo(0.0, 1e-4));
+      expect(vis1x.top, closeTo(0.0, 1e-4));
+      expect(vis1x.right, closeTo(1.0, 1e-4));
+      expect(vis1x.bottom, closeTo(1.0, 1e-4));
+
+      // Scale to 3.0x: visible width shrinks to 1/3 (~0.3333)
+      const zoom = 3.0;
+      final size3x = Size(baseRect.width * zoom, baseRect.height * zoom);
+      final disp3xCenter = computeZoomedDisplayRect(baseRect, zoom, Offset.zero);
+      final vis3xCenter = computeVisibleNormalizedRect(disp3xCenter, safeBounds);
+      expect(vis3xCenter.width, closeTo(1.0 / 3.0, 1e-3));
+
+      // Panning all the way right (+infinity clamped) reaches the extreme left edge u = 0.0
+      final panLeftEdge = clampZoomPanOffset(
+        const Offset(9999, 0),
+        safeBounds,
+        size3x,
+      );
+      final dispLeft = computeZoomedDisplayRect(baseRect, zoom, panLeftEdge);
+      final visLeft = computeVisibleNormalizedRect(dispLeft, safeBounds);
+      expect(visLeft.left, closeTo(0.0, 1e-4));
+
+      // Panning all the way left (-infinity clamped) reaches the extreme right edge u = 1.0
+      final panRightEdge = clampZoomPanOffset(
+        const Offset(-9999, 0),
+        safeBounds,
+        size3x,
+      );
+      final dispRight = computeZoomedDisplayRect(baseRect, zoom, panRightEdge);
+      final visRight = computeVisibleNormalizedRect(dispRight, safeBounds);
+      expect(visRight.right, closeTo(1.0, 1e-4));
+    });
+
+    testWidgets('AnswerCropperScreen supports 2-finger pinch scale, slider zoom, +90° rotation, and Reset',
+        (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('cropper_widget_');
+      final portraitImg = await _makeTwoToneImage(300, 600);
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: AnswerCropperScreen(
+              sourcePath: '${tempDir.path}/src.png',
+              outputDirectory: tempDir,
+              preloadedImage: portraitImg,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Initially 300 x 600 Portrait at 1.0x
+        expect(find.textContaining('300 × 600 px · Portrait · 1.0×'), findsOneWidget);
+
+        // Tap +90° -> immediately swaps to 600 x 300 Landscape at 1.0x (100% of photo!)
+        await tester.tap(find.text('+90°'));
+        await tester.pump();
+        expect(find.textContaining('600 × 300 px · Landscape · 1.0×'), findsOneWidget);
+
+        // Simulate 2-finger pinch-to-zoom spreading fingers apart on cropper canvas
+        final canvasCenter =
+            tester.getCenter(find.byKey(const Key('answer_cropper_canvas')));
+        final finger1 = await tester.startGesture(canvasCenter - const Offset(40, 0));
+        final finger2 = await tester.startGesture(canvasCenter + const Offset(40, 0));
+        await tester.pump();
+        await finger1.moveBy(const Offset(-20, 0));
+        await finger2.moveBy(const Offset(20, 0));
+        await tester.pump();
+        await finger1.moveBy(const Offset(-60, 0));
+        await finger2.moveBy(const Offset(60, 0));
+        await tester.pump();
+        await finger1.up();
+        await finger2.up();
+        await tester.pump();
+
+        // Zoom factor increased > 1.0x and cropped width updated accordingly!
+        expect(find.text('1.0×'), findsNothing);
+
+        // Tap Reset -> returns cleanly to 600 x 300 Landscape at 1.0x
+        await tester.tap(find.text('Reset'));
+        await tester.pump();
+        expect(find.textContaining('600 × 300 px · Landscape · 1.0×'), findsOneWidget);
+      } finally {
+        portraitImg.dispose();
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      }
     });
   });
 }
