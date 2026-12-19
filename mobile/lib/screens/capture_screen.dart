@@ -132,6 +132,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
         uiSettings: [
           AndroidUiSettings(
             toolbarTitle: 'Crop Answer Area',
+            statusBarColor: AppColors.navy,
             toolbarColor: AppColors.navy,
             toolbarWidgetColor: Colors.white,
             activeControlsWidgetColor: AppColors.teal,
