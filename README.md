@@ -88,7 +88,7 @@ smart-evaluator/
 On any Apple Silicon / Intel Mac with [Homebrew](https://brew.sh) installed, clone the repository and run **one command**:
 
 ```bash
-git clone https://github.com/<your-username>/smart-evaluator.git
+git clone https://github.com/subashvaradhan1005/smart-evaluator.git
 cd smart-evaluator
 ./scripts/bootstrap_macos.sh
 ```
@@ -180,7 +180,7 @@ open docs/presentation/SmartEvaluator_Presentation.html
 2. Run:
    ```bash
    cd /Users/subash/Documents/Projeccts/smart-evaluator
-   git remote add origin https://github.com/<your-username>/smart-evaluator.git
+   git remote add origin https://github.com/subashvaradhan1005/smart-evaluator.git
    git branch -M main
    git push -u origin main
    ```
