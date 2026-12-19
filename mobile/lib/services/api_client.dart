@@ -70,12 +70,23 @@ class ApiClient {
         .replace(queryParameters: queryParameters);
   }
 
-  /// Builds an authenticated URL for `Image.network` using `?token=...`.
+  /// Resolves a relative `/api/v1/...` or full image URL without leaking bearer tokens in query params.
+  String resolveImageUrl(String relativeOrFullUrl) {
+    if (relativeOrFullUrl.startsWith('http://') ||
+        relativeOrFullUrl.startsWith('https://')) {
+      return relativeOrFullUrl;
+    }
+    return '$_baseUrl${relativeOrFullUrl.startsWith('/') ? '' : '/'}$relativeOrFullUrl';
+  }
+
+  /// HTTP headers for authenticated `Image.network` requests.
+  Map<String, String> get imageAuthHeaders => {
+        if (token != null && token!.isNotEmpty) 'Authorization': 'Bearer $token',
+      };
+
+  /// Legacy helper (kept for compatibility). Prefer `resolveImageUrl` + `imageAuthHeaders`.
   String authenticatedImageUrl(String relativeOrFullUrl) {
-    final base = relativeOrFullUrl.startsWith('http://') ||
-            relativeOrFullUrl.startsWith('https://')
-        ? relativeOrFullUrl
-        : '$_baseUrl${relativeOrFullUrl.startsWith('/') ? '' : '/'}$relativeOrFullUrl';
+    final base = resolveImageUrl(relativeOrFullUrl);
     final uri = Uri.parse(base);
     if (token == null || token!.isEmpty) return uri.toString();
     final qp = Map<String, String>.from(uri.queryParameters);
@@ -264,6 +275,27 @@ class ApiClient {
     return Exam.fromJson(_parseResponse(res) as Map<String, dynamic>);
   }
 
+  Future<Exam> updateExam({
+    required int examId,
+    String? subject,
+    String? title,
+    String? examDate,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (subject != null) payload['subject'] = subject.trim();
+    if (title != null) payload['title'] = title.trim();
+    if (examDate != null) payload['exam_date'] = examDate.trim();
+    final res = await _send(
+      _client.patch(
+        _apiUri('/exams/$examId'),
+        headers: _headers(jsonBody: true),
+        body: jsonEncode(payload),
+      ),
+      defaultTimeout,
+    );
+    return Exam.fromJson(_parseResponse(res) as Map<String, dynamic>);
+  }
+
   Future<void> deleteExam(int examId) async {
     final res = await _send(
       _client.delete(_apiUri('/exams/$examId'), headers: _headers()),
@@ -308,6 +340,27 @@ class ApiClient {
     return Question.fromJson(_parseResponse(res) as Map<String, dynamic>);
   }
 
+  Future<Question> updateQuestion({
+    required int questionId,
+    int? number,
+    String? text,
+    double? maxMarks,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (number != null) payload['number'] = number;
+    if (text != null) payload['text'] = text.trim();
+    if (maxMarks != null) payload['max_marks'] = maxMarks;
+    final res = await _send(
+      _client.patch(
+        _apiUri('/questions/$questionId'),
+        headers: _headers(jsonBody: true),
+        body: jsonEncode(payload),
+      ),
+      defaultTimeout,
+    );
+    return Question.fromJson(_parseResponse(res) as Map<String, dynamic>);
+  }
+
   Future<void> deleteQuestion(int questionId) async {
     final res = await _send(
       _client.delete(_apiUri('/questions/$questionId'), headers: _headers()),
@@ -344,6 +397,42 @@ class ApiClient {
           'roll_no': rollNo.trim(),
           'name': name.trim(),
         }),
+      ),
+      defaultTimeout,
+    );
+    return Student.fromJson(_parseResponse(res) as Map<String, dynamic>);
+  }
+
+  Future<BulkStudentImportResult> bulkImportStudents({
+    required int examId,
+    required String csvText,
+  }) async {
+    final res = await _send(
+      _client.post(
+        _apiUri('/exams/$examId/students/bulk'),
+        headers: _headers(jsonBody: true),
+        body: jsonEncode({'csv_text': csvText}),
+      ),
+      defaultTimeout,
+    );
+    return BulkStudentImportResult.fromJson(
+      _parseResponse(res) as Map<String, dynamic>,
+    );
+  }
+
+  Future<Student> updateStudent({
+    required int studentId,
+    String? rollNo,
+    String? name,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (rollNo != null) payload['roll_no'] = rollNo.trim();
+    if (name != null) payload['name'] = name.trim();
+    final res = await _send(
+      _client.patch(
+        _apiUri('/students/$studentId'),
+        headers: _headers(jsonBody: true),
+        body: jsonEncode(payload),
       ),
       defaultTimeout,
     );
@@ -416,6 +505,23 @@ class ApiClient {
       reevalTimeout,
     );
     return _parseResponse(res) as Map<String, dynamic>;
+  }
+
+  Future<RubricDryRunResult> dryRunRubric({
+    required int questionId,
+    required String transcript,
+  }) async {
+    final res = await _send(
+      _client.post(
+        _apiUri('/questions/$questionId/rubric/dry-run'),
+        headers: _headers(jsonBody: true),
+        body: jsonEncode({'transcript': transcript}),
+      ),
+      reevalTimeout,
+    );
+    return RubricDryRunResult.fromJson(
+      _parseResponse(res) as Map<String, dynamic>,
+    );
   }
 
   Future<void> deleteRubricPoint(int pointId) async {
@@ -494,12 +600,16 @@ class ApiClient {
   Future<AnswerDetail> patchAnswer({
     required int answerId,
     String? correctedTranscript,
+    bool? resetTranscript,
     double? finalMark,
     bool? accept,
   }) async {
     final payload = <String, dynamic>{};
     if (correctedTranscript != null) {
       payload['corrected_transcript'] = correctedTranscript;
+    }
+    if (resetTranscript != null) {
+      payload['reset_transcript'] = resetTranscript;
     }
     if (finalMark != null) {
       payload['final_mark'] = finalMark;
@@ -517,6 +627,14 @@ class ApiClient {
       reevalTimeout,
     );
     return AnswerDetail.fromJson(_parseResponse(res) as Map<String, dynamic>);
+  }
+
+  Future<void> deleteAnswer(int answerId) async {
+    final res = await _send(
+      _client.delete(_apiUri('/answers/$answerId'), headers: _headers()),
+      defaultTimeout,
+    );
+    _parseResponse(res);
   }
 
   Future<AnswerDetail> reevaluateAnswer(int answerId) async {
@@ -541,10 +659,35 @@ class ApiClient {
     return ExamResults.fromDynamic(data, fallbackExamId: examId);
   }
 
-  Future<String> exportExamCsv(int examId) async {
+  Future<ExamAnalytics> getExamAnalytics(int examId) async {
+    final res = await _send(
+      _client.get(_apiUri('/exams/$examId/analytics'), headers: _headers()),
+      defaultTimeout,
+    );
+    return ExamAnalytics.fromJson(_parseResponse(res) as Map<String, dynamic>);
+  }
+
+  Future<BatchConfirmResult> batchConfirmExam({
+    required int examId,
+    double minOcrConfidence = 0.70,
+  }) async {
+    final res = await _send(
+      _client.post(
+        _apiUri('/exams/$examId/batch-confirm'),
+        headers: _headers(jsonBody: true),
+        body: jsonEncode({'min_ocr_confidence': minOcrConfidence}),
+      ),
+      defaultTimeout,
+    );
+    return BatchConfirmResult.fromJson(
+      _parseResponse(res) as Map<String, dynamic>,
+    );
+  }
+
+  Future<String> exportExamCsv(int examId, {String format = 'summary'}) async {
     final res = await _send(
       _client.get(
-        _apiUri('/exams/$examId/export'),
+        _apiUri('/exams/$examId/export', {'format': format}),
         headers: {
           if (token != null && token!.isNotEmpty)
             'Authorization': 'Bearer $token',

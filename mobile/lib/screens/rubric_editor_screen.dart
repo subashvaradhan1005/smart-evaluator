@@ -146,7 +146,7 @@ class _RubricEditorScreenState extends State<RubricEditorScreen> {
                           style: TextStyle(fontSize: 12),
                         ),
                         value: isDistractor,
-                        activeColor: AppColors.red,
+                        activeThumbColor: AppColors.red,
                         onChanged: (val) {
                           setState(() {
                             isDistractor = val;
@@ -177,7 +177,8 @@ class _RubricEditorScreenState extends State<RubricEditorScreen> {
 
                     if (isDistractor) ...[
                       DropdownButtonFormField<int?>(
-                        value: parentPointId,
+                        key: ValueKey<int?>(parentPointId),
+                        initialValue: parentPointId,
                         isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Linked Concept (optional)',
@@ -292,6 +293,9 @@ class _RubricEditorScreenState extends State<RubricEditorScreen> {
                                   );
                                 }
                                 if (ctx.mounted) Navigator.of(ctx).pop();
+                                if (mounted) {
+                                  context.read<AppState>().notifyWorkspaceChanged();
+                                }
                                 await _loadRubric();
                                 final warning = resp['warning']?.toString();
                                 if (mounted &&
@@ -353,7 +357,9 @@ class _RubricEditorScreenState extends State<RubricEditorScreen> {
     );
     if (!ok || !mounted) return;
     try {
-      await context.read<AppState>().api.deleteRubricPoint(point.pointId);
+      final app = context.read<AppState>();
+      await app.api.deleteRubricPoint(point.pointId);
+      app.notifyWorkspaceChanged();
       await _loadRubric();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -361,6 +367,18 @@ class _RubricEditorScreenState extends State<RubricEditorScreen> {
         SnackBar(content: Text(e.message)),
       );
     }
+  }
+
+  Future<void> _openDryRunSandbox() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => _DryRunSandboxSheet(questionId: widget.question.questionId),
+    );
   }
 
   @override
@@ -382,6 +400,15 @@ class _RubricEditorScreenState extends State<RubricEditorScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text('Rubric · Q${q.number}'),
+        actions: [
+          if (concepts.isNotEmpty)
+            TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              onPressed: _openDryRunSandbox,
+              icon: const Icon(Icons.science_outlined, size: 18),
+              label: const Text('Test Rubric'),
+            ),
+        ],
       ),
       body: Column(
         children: [
@@ -784,6 +811,170 @@ class _DistractorRow extends StatelessWidget {
             onPressed: onDelete,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _DryRunSandboxSheet extends StatefulWidget {
+  const _DryRunSandboxSheet({required this.questionId});
+
+  final int questionId;
+
+  @override
+  State<_DryRunSandboxSheet> createState() => _DryRunSandboxSheetState();
+}
+
+class _DryRunSandboxSheetState extends State<_DryRunSandboxSheet> {
+  final _sampleCtrl = TextEditingController();
+  RubricDryRunResult? _dryRun;
+  bool _running = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _sampleCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runPreview() async {
+    if (_sampleCtrl.text.trim().isEmpty) {
+      setState(() => _error = 'Enter sample student text to test.');
+      return;
+    }
+    setState(() {
+      _running = true;
+      _error = null;
+    });
+    try {
+      final res = await context.read<AppState>().api.dryRunRubric(
+            questionId: widget.questionId,
+            transcript: _sampleCtrl.text,
+          );
+      if (!mounted) return;
+      setState(() {
+        _dryRun = res;
+        _running = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _running = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      minChildSize: 0.45,
+      maxChildSize: 0.92,
+      builder: (_, scrollCtrl) => Padding(
+        padding: EdgeInsets.fromLTRB(18, 16, 18, bottomInset + 16),
+        child: ListView(
+          controller: scrollCtrl,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.science_outlined, color: AppColors.teal),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Test Rubric Sandbox',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+            const Text(
+              'Type any sample student answer to preview cosine similarities, distractors, and negation detection before scanning scripts.',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AppColors.textSecondary,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _sampleCtrl,
+              minLines: 3,
+              maxLines: 5,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: 'Sample Student Transcript',
+                hintText:
+                    'e.g. Water moves across a semi-permeable membrane from high to low solute concentration.',
+                alignLabelWithHint: true,
+              ),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: _running ? null : _runPreview,
+              icon: _running
+                  ? const SizedBox(
+                      width: 17,
+                      height: 17,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.play_arrow_rounded),
+              label: Text(_running ? 'Evaluating…' : 'Run Preview'),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _error!,
+                style: const TextStyle(color: AppColors.red, fontSize: 13),
+              ),
+            ],
+            if (_dryRun != null) ...[
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  const Text(
+                    'Preview Proposed Mark:',
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const Spacer(),
+                  MarkBadge(
+                    awarded: _dryRun!.proposedMark,
+                    maxMarks: _dryRun!.maxMarks,
+                  ),
+                ],
+              ),
+              if (_dryRun!.flags.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: _dryRun!.flags
+                      .map((f) => FlagChip(code: f, compact: true))
+                      .toList(),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ..._dryRun!.pointMatches.map((m) => PointMatchCard(match: m)),
+            ],
+          ],
+        ),
       ),
     );
   }

@@ -51,15 +51,44 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Evaluate a folder of answer images against a CSV ground-truth sheet."
     )
-    parser.add_argument("images_dir", type=Path, help="Folder containing answer image files")
-    parser.add_argument("ground_truth_csv", type=Path, help="CSV file matching sample_dataset_template.csv")
+    parser.add_argument(
+        "images_dir_pos",
+        nargs="?",
+        type=Path,
+        help="Folder containing answer image files (positional or use --images)",
+    )
+    parser.add_argument(
+        "ground_truth_csv_pos",
+        nargs="?",
+        type=Path,
+        help="CSV file matching sample_dataset_template.csv (positional or use --csv)",
+    )
+    parser.add_argument(
+        "--images",
+        dest="images_opt",
+        type=Path,
+        default=None,
+        help="Folder containing answer image files",
+    )
+    parser.add_argument(
+        "--csv",
+        dest="csv_opt",
+        type=Path,
+        default=None,
+        help="CSV file matching sample_dataset_template.csv",
+    )
     parser.add_argument("--exam-id", type=int, default=1, help="Exam ID in database for rubric lookup (default: 1)")
     args = parser.parse_args()
 
-    if not args.images_dir.is_dir():
-        sys.exit(f"Error: images_dir does not exist: {args.images_dir}")
-    if not args.ground_truth_csv.is_file():
-        sys.exit(f"Error: ground_truth_csv does not exist: {args.ground_truth_csv}")
+    images_dir: Path | None = args.images_opt or args.images_dir_pos
+    ground_truth_csv: Path | None = args.csv_opt or args.ground_truth_csv_pos
+    if images_dir is None or ground_truth_csv is None:
+        parser.error("Provide images directory and CSV path (either `--images DIR --csv FILE` or positional `DIR FILE`).")
+
+    if not images_dir.is_dir():
+        sys.exit(f"Error: images_dir does not exist: {images_dir}")
+    if not ground_truth_csv.is_file():
+        sys.exit(f"Error: ground_truth_csv does not exist: {ground_truth_csv}")
 
     cfg = load_settings()
     assert cfg.db_path is not None
@@ -73,7 +102,7 @@ def main() -> None:
     print(f"Loading embedder ({embedder.model_name}) on {embedder.device}...")
     embedder.load()
 
-    with session_factory() as db, args.ground_truth_csv.open(newline="", encoding="utf-8") as fh:
+    with session_factory() as db, ground_truth_csv.open(newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
         rows = list(reader)
 
@@ -100,7 +129,7 @@ def main() -> None:
             teacher_mark = float((row.get("teacher_mark") or "0").strip())
             max_marks_csv = float((row.get("max_marks") or "0").strip())
 
-            img_path = args.images_dir / filename
+            img_path = images_dir / filename
             if not img_path.is_file():
                 print(f"{filename:<22} {q_num:>3} {roll_no:<6}  MISSING IMAGE")
                 continue

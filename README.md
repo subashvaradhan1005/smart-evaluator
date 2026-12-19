@@ -33,7 +33,7 @@ smart-evaluator/
 │       ├── 01_requirements_traceability.md       # FR-1..FR-11, NFRs, and Table 8 failure matrix
 │       ├── 02_architecture_and_adrs.md           # ADRs & Phase-I schema/algorithm gap fixes
 │       ├── 03_api_contract.md                    # Complete REST API specification
-│       ├── 04_test_plan_and_results.md           # 38/38 automated test results & empirical NLP/OCR findings
+│       ├── 04_test_plan_and_results.md           # 58/58 automated test results & empirical NLP/OCR findings
 │       └── 05_deployment_runbook.md              # Live classroom / viva presentation runbook
 ├── server/                                       # Local Mac FastAPI + OpenCV + TrOCR + MiniLM + SQLite backend
 │   ├── requirements.txt                          # Python 3.11 dependencies
@@ -62,7 +62,7 @@ smart-evaluator/
 │   │   ├── download_models.py                    # Downloads TrOCR + MiniLM into server/models_cache/
 │   │   ├── seed_demo.py                          # Seeds TEACHER01 + Biology Osmosis & Physics Newton demos
 │   │   └── evaluate_folder.py                    # Batch CLI calibration runner (CER, MAE, exact/within-0.5 %)
-│   └── tests/                                    # 28 pytest unit & REST integration tests
+│   └── tests/                                    # 41 pytest unit, REST integration & offline ML golden tests
 └── mobile/                                       # Flutter Android Mobile Application (no Android Studio needed)
     ├── pubspec.yaml                              # Dart/Flutter dependencies
     ├── ANDROID_SETUP_NOTES.md                    # Android 15 UcropTheme, permissions & -Xmx2G Gradle notes
@@ -77,8 +77,8 @@ smart-evaluator/
     │   │   └── offline_queue_service.dart        # Durable local photo queue (`FR-11`) + auto-retry
     │   ├── state/app_state.dart                  # Central ChangeNotifier + health polling + queue sync
     │   ├── widgets/common_widgets.dart           # Reusable status banners, flag chips, mark badges
-    │   └── screens/                              # All 10 teacher workflow screens (see Section 5)
-    └── test/models_and_queue_test.dart           # 10 Dart unit tests
+    │   └── screens/                              # All 12 teacher workflow & analytics screens (see Section 4)
+    └── test/                                     # 17 Dart unit & Flutter widget tests
 ```
 
 ---
@@ -99,7 +99,7 @@ cd smart-evaluator
 3. Creates `server/.venv` and installs all Python backend, OpenCV, PyTorch, Transformers, and SBERT packages.
 4. Downloads and caches `microsoft/trocr-small-handwritten` and `sentence-transformers/all-MiniLM-L6-v2` directly inside `server/models_cache/` for **100% offline use**.
 5. Seeds `server/data/smart_evaluator.db` (`TEACHER01` / `smart1234`, Osmosis & Newton rubrics).
-6. Runs all `28` backend tests and `10` Flutter tests.
+6. Runs all `41` backend tests and `17` Flutter unit & widget tests.
 7. Compiles the standalone Android APK to `releases/SmartEvaluator-v1.0-release.apk`.
 
 ---
@@ -119,13 +119,13 @@ cd server
 4. **Rubric Vector Caching:** Whenever a teacher creates or edits a rubric point (`POST /questions/{id}/rubric`), the server immediately encodes and stores its 384-d float32 vector (`1536` bytes) in `rubric_points.embedding_blob` and validates whether non-distractor marks exceed `max_marks`.
 5. **10-Stage Answer Grading (`POST /api/v1/answers`):**
    - Decodes uploaded cropped image and checks **Laplacian variance** (`< 60.0` → rejects with HTTP `422 blur_rejected` asking for a retake).
-   - Converts to greyscale, estimates skew angle via `cv2.minAreaRect`, **deskews**, and applies **Otsu binarisation**.
+   - Converts to greyscale, normalizes uneven desk/phone shadows, suppresses ruled-notebook horizontal lines for segmentation, estimates baseline skew via **projection-profile variance maximization**, **deskews**, and applies **Otsu binarisation**.
    - Checks **foreground ink ratio** (`< 0.008` → awards `0` and flags `blank_answer`).
    - Splits lines via **horizontal projection profile troughs** (falling back to whole-crop OCR + `line_segmentation_fallback` flag if `0` or `> 25` lines).
-   - Runs **TrOCR** across detected lines, space-joins wrapped lines, and computes **mean token confidence** (`< 0.55` → flags `low_ocr_confidence`).
+   - Runs **batched TrOCR** across detected lines in a worker threadpool (keeping `/health` responsive), space-joins wrapped lines, and computes **mean token confidence** (`< 0.55` → flags `low_ocr_confidence`).
    - Splits transcript on sentence, conjunction, and leading preposition boundaries (`across`, `through`, `from`, `during`, etc.) + full text `T`.
-   - Computes cosine similarity against cached rubric embeddings, rejects any concept whose **associated distractor** (`d_sim > best_raw_sim`) matches more strongly (`distractor_matched`), applies `+0.02` keyword hint only after passing the distractor check, awards full (`>= 0.65`), half (`>= 0.45`), or zero marks, flags scores within `±0.05` of thresholds (`near_threshold`), and caps at `max_marks`.
-   - Persists the image file + `answers` + per-point `point_matches` evidence.
+   - Computes cosine similarity against cached rubric embeddings, rejects any concept whose **associated distractor** (`d_sim > best_raw_sim`) matches more strongly (`distractor_matched`) or whose clause contains an **explicit negation contradiction** (`negation_mismatch`), applies `+0.02` keyword hint only after passing distractor/polarity checks, awards full (`>= 0.65`), half (`>= 0.45`), or zero marks, flags scores within `±0.05` of thresholds (`near_threshold`), and caps at `max_marks`.
+   - Upserts `(question_id, student_id)` cleanly (unlinking replaced image files) + persists per-point `point_matches` evidence.
 6. **Teacher Authority & CSV Export:** Stores `raw_transcript` (immutable) alongside `corrected_transcript`, and `proposed_mark` alongside `final_mark`. `GET /exams/{id}/export` totals **only confirmed/overridden marks** into an RFC-4180 CSV register.
 
 ---
@@ -141,28 +141,30 @@ This installs `app-release.apk`, sets up `adb reverse tcp:8000 tcp:8000` (so `ht
 
 *(To run untethered over a **private local Wi-Fi hotspot** with mobile data OFF: connect Mac to the phone's hotspot, run `./server/scripts/start_server.sh`, and enter the printed `http://<Mac-LAN-IP>:8000` under **Server Settings** on the Login screen.)*
 
-### Step-by-Step: What the Flutter Mobile App Does (10 Screens)
+### Step-by-Step: What the Flutter Mobile App Does (12 Screens)
 1. **`LoginScreen`:** Checks `/api/v1/health`, shows live green/red connection badge, authenticates teacher (`TEACHER01` / `smart1234`), stores bearer token in encrypted Android Keystore.
-2. **`ExamsScreen`:** Lists exams with counts, creates new exams, displays amber badge for queued offline photos.
-3. **`ExamHubScreen`:** 4-tab bottom-navigation workspace (`Capture`, `Questions`, `Students`, `Results`).
-4. **`StudentsScreen`:** Roll number & student name management + instant search + offline cache.
-5. **`QuestionsScreen`:** Question list with `max_marks` and rubric readiness / over-max badges.
-6. **`RubricEditorScreen`:** Authors concept rubric rows with marks, optional keyword hints, and indented 0-mark **Distractor** rows linked to specific parent concepts.
-7. **`CaptureScreen`:** Camera or Gallery acquisition → Android 15 safe `uCrop` manual free-aspect crop → upload (prompts retake on `422 blur_rejected`; saves to local `OfflineQueueService` on network timeout so capture never blocks!).
-8. **`ReviewScreen`:** Displays proposed mark, warning banner (auto-expands evidence on any flag), per-point matched student span + cosine similarity bar + distractor reason, editable OCR transcript (re-evaluates preserving `raw_transcript`), photo viewer, **1-tap Accept** & **Override**.
+2. **`ExamsScreen`:** Lists exams with progress bars, creates & edits exams, displays amber badge for queued offline photos.
+3. **`ExamHubScreen`:** Synchronized 4-tab bottom-navigation workspace (`Capture`, `Questions`, `Students`, `Results`) + instant Class Analytics shortcut.
+4. **`StudentsScreen`:** Roll number & student name CRUD + **Bulk CSV Roster Import** + instant search + offline cache + tap-to-open student booklet.
+5. **`QuestionsScreen`:** Question list with `max_marks`, inline edit, and rubric readiness / over-max badges.
+6. **`RubricEditorScreen`:** Authors concept rubric rows with marks, optional keyword hints, indented 0-mark **Distractor** rows, and an interactive **Test Rubric Dry-Run Sandbox** to preview scoring on sample sentences.
+7. **`CaptureScreen`:** Searchable student picker with graded checkmarks + auto-advance to next ungraded student → Camera/Gallery acquisition → Android 15 safe `uCrop` manual free-aspect crop → upload (`422 blur_rejected` retake dialog; local `OfflineQueueService` fallback on timeout).
+8. **`ReviewScreen`:** Displays proposed mark, Table 8 warning banner (auto-expands evidence & transcript on any flag), per-point matched span + cosine similarity bar + distractor/negation reason, editable OCR transcript with unsaved-edits guard & reset-to-raw, **pinch-to-zoom photo viewer**, **1-tap Accept**, and **Override** with `±0.5` quick chips.
 9. **`QueueScreen`:** Displays offline queued submissions with thumbnails, attempt counts, and manual/automatic retry.
-10. **`ResultsScreen`:** Displays confirmed student totals and exports/shares the CSV mark register via Android's native share sheet.
+10. **`ResultsScreen`:** Displays confirmed student totals, **Batch Confirm Unflagged** action, and exports either **Summary CSV** or **Question-wise Matrix CSV** via Android's native share sheet.
+11. **`StudentScriptScreen`:** Complete `Q1..Qn` student answer booklet allowing teachers to inspect, re-grade, retake, or delete already confirmed/overridden answers or capture missing questions in 1 tap.
+12. **`AnalyticsScreen`:** Class mean/median/range KPIs, score-band histogram, per-question accuracy breakdown, AI-vs-Teacher MAE, and **Misconception Radar** highlighting top triggered distractors & negated concepts.
 
 ---
 
 ## 5. Running Automated Tests & Opening the Presentation
 
 ```bash
-# Run all 28 backend unit, OpenCV & REST integration tests:
-cd server && .venv/bin/python -m pytest -v
+# Run all 41 backend unit, OpenCV, REST integration & offline ML golden tests:
+cd server && HF_HOME=models_cache HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 .venv/bin/pytest -v
 
-# Run all 10 Flutter unit tests & static analyzer:
-cd mobile && flutter analyze && flutter test
+# Run all 17 Flutter unit & widget tests + static analyzer:
+cd mobile && flutter analyze --no-fatal-infos && flutter test
 
 # Open the offline interactive HTML presentation in your browser:
 open docs/presentation/SmartEvaluator_Presentation.html

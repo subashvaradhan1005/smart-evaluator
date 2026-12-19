@@ -30,6 +30,7 @@ class AppState extends ChangeNotifier {
   AuthSession? _session;
   List<Exam> _exams = const [];
   String? _lastError;
+  int _workspaceVersion = 0;
 
   bool get initializing => _initializing;
   bool get checkingHealth => _checkingHealth;
@@ -45,6 +46,12 @@ class AppState extends ChangeNotifier {
   List<QueuedSubmission> get queue => _queue.items;
   int get queueCount => _queue.length;
   String? get lastError => _lastError;
+  int get workspaceVersion => _workspaceVersion;
+
+  void notifyWorkspaceChanged() {
+    _workspaceVersion++;
+    notifyListeners();
+  }
 
   ApiClient get api => _api;
   StorageService get storage => _storage;
@@ -182,6 +189,22 @@ class AppState extends ChangeNotifier {
     return created;
   }
 
+  Future<Exam> updateExam({
+    required int examId,
+    String? subject,
+    String? title,
+    String? examDate,
+  }) async {
+    final updated = await _api.updateExam(
+      examId: examId,
+      subject: subject,
+      title: title,
+      examDate: examDate,
+    );
+    await loadExams(silent: true);
+    return updated;
+  }
+
   Future<void> deleteExam(int examId) async {
     await _api.deleteExam(examId);
     await loadExams(silent: true);
@@ -222,6 +245,7 @@ class AppState extends ChangeNotifier {
       final outcome = await _queue.retryOne(id, _api);
       if (outcome.uploaded > 0) {
         _isServerReachable = true;
+        _workspaceVersion++;
         await loadExams(silent: true);
       }
       return outcome;
@@ -245,6 +269,7 @@ class AppState extends ChangeNotifier {
       final outcome = await _queue.retryAll(_api);
       if (outcome.uploaded > 0) {
         _isServerReachable = true;
+        _workspaceVersion++;
         await loadExams(silent: true);
       }
       return outcome;

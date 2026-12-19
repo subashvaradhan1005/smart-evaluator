@@ -16,11 +16,13 @@ class QuestionsScreen extends StatefulWidget {
     required this.exam,
     this.embedded = false,
     this.onCaptureQuestion,
+    this.workspaceVersion = 0,
   });
 
   final Exam exam;
   final bool embedded;
   final void Function(Question question)? onCaptureQuestion;
+  final int workspaceVersion;
 
   @override
   State<QuestionsScreen> createState() => _QuestionsScreenState();
@@ -35,6 +37,14 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
   void initState() {
     super.initState();
     _loadQuestions();
+  }
+
+  @override
+  void didUpdateWidget(covariant QuestionsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.workspaceVersion != oldWidget.workspaceVersion) {
+      _loadQuestions();
+    }
   }
 
   Future<void> _loadQuestions() async {
@@ -62,13 +72,17 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
     }
   }
 
-  Future<void> _showAddQuestionDialog() async {
+  Future<void> _showQuestionDialog({Question? existing}) async {
     final nextNum = _questions.isEmpty
         ? 1
         : (_questions.map((q) => q.number).reduce((a, b) => a > b ? a : b) + 1);
-    final numCtrl = TextEditingController(text: nextNum.toString());
-    final textCtrl = TextEditingController();
-    final marksCtrl = TextEditingController(text: '3');
+    final numCtrl = TextEditingController(
+      text: (existing?.number ?? nextNum).toString(),
+    );
+    final textCtrl = TextEditingController(text: existing?.text ?? '');
+    final marksCtrl = TextEditingController(
+      text: existing != null ? formatMarks(existing.maxMarks) : '3',
+    );
     final formKey = GlobalKey<FormState>();
     bool saving = false;
     String? error;
@@ -77,7 +91,7 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
-          title: const Text('Add Question'),
+          title: Text(existing == null ? 'Add Question' : 'Edit Question'),
           content: Form(
             key: formKey,
             child: SingleChildScrollView(
@@ -162,13 +176,24 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
                         error = null;
                       });
                       try {
-                        await context.read<AppState>().api.createQuestion(
-                              examId: widget.exam.examId,
-                              number: int.parse(numCtrl.text.trim()),
-                              text: textCtrl.text,
-                              maxMarks: double.parse(marksCtrl.text.trim()),
-                            );
+                        final app = context.read<AppState>();
+                        if (existing == null) {
+                          await app.api.createQuestion(
+                            examId: widget.exam.examId,
+                            number: int.parse(numCtrl.text.trim()),
+                            text: textCtrl.text,
+                            maxMarks: double.parse(marksCtrl.text.trim()),
+                          );
+                        } else {
+                          await app.api.updateQuestion(
+                            questionId: existing.questionId,
+                            number: int.parse(numCtrl.text.trim()),
+                            text: textCtrl.text,
+                            maxMarks: double.parse(marksCtrl.text.trim()),
+                          );
+                        }
                         if (ctx.mounted) Navigator.of(ctx).pop();
+                        app.notifyWorkspaceChanged();
                         await _loadQuestions();
                       } on ApiException catch (e) {
                         if (!ctx.mounted) return;
@@ -178,7 +203,7 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
                         });
                       }
                     },
-              child: const Text('Add'),
+              child: Text(existing == null ? 'Add' : 'Save'),
             ),
           ],
         ),
@@ -200,7 +225,9 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
     );
     if (!ok || !mounted) return;
     try {
-      await context.read<AppState>().api.deleteQuestion(q.questionId);
+      final app = context.read<AppState>();
+      await app.api.deleteQuestion(q.questionId);
+      app.notifyWorkspaceChanged();
       await _loadQuestions();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -277,7 +304,7 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
                               subtitle:
                                   'Add exam questions and define their marking rubrics and distractors.',
                               actionLabel: 'Add Question',
-                              onAction: _showAddQuestionDialog,
+                              onAction: _showQuestionDialog,
                             ),
                           ),
                         ],
@@ -345,6 +372,21 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
                                         color: AppColors.navy,
                                         fontSize: 14,
                                       ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Edit question',
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 32,
+                                        minHeight: 32,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.edit_outlined,
+                                        size: 19,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                      onPressed: () =>
+                                          _showQuestionDialog(existing: q),
                                     ),
                                     IconButton(
                                       tooltip: 'Delete question',
@@ -427,7 +469,7 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
             bottom: 16,
             child: FloatingActionButton.extended(
               heroTag: 'add_question_${widget.exam.examId}',
-              onPressed: _showAddQuestionDialog,
+              onPressed: _showQuestionDialog,
               icon: const Icon(Icons.add),
               label: const Text('Add Question'),
             ),
@@ -455,7 +497,7 @@ class _QuestionsScreenState extends State<QuestionsScreen> {
       ),
       body: body,
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showAddQuestionDialog,
+        onPressed: _showQuestionDialog,
         icon: const Icon(Icons.add),
         label: const Text('Add Question'),
       ),

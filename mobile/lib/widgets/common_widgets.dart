@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/models.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 
@@ -103,7 +104,7 @@ class ServerStatusPill extends StatelessWidget {
           color: bgColor,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: Color.fromRGBO(dotColor.red, dotColor.green, dotColor.blue, 0.35),
+            color: dotColor.withValues(alpha: 0.35),
           ),
         ),
         child: Row(
@@ -225,7 +226,7 @@ class FlagChip extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: Color.fromRGBO(fg.red, fg.green, fg.blue, 0.3)),
+        border: Border.all(color: fg.withValues(alpha: 0.3)),
       ),
       child: Text(
         flagLabel(code),
@@ -320,7 +321,7 @@ class MarkBadge extends StatelessWidget {
         color: bg,
         borderRadius: BorderRadius.circular(large ? 10 : 7),
         border: Border.all(
-          color: Color.fromRGBO(fg.red, fg.green, fg.blue, 0.25),
+          color: fg.withValues(alpha: 0.25),
         ),
       ),
       child: Text(
@@ -537,4 +538,165 @@ Future<void> showServerSettingsDialog(BuildContext context) async {
     ),
   );
   controller.dispose();
+}
+
+class PointMatchCard extends StatelessWidget {
+  const PointMatchCard({super.key, required this.match});
+
+  final PointMatch match;
+
+  @override
+  Widget build(BuildContext context) {
+    final isNegOrDist =
+        match.isDistractorTriggered || match.isNegationTriggered;
+    final border = isNegOrDist
+        ? AppColors.red
+        : (match.isNearThreshold ? AppColors.amber : AppColors.border);
+    final simColor = isNegOrDist
+        ? AppColors.red
+        : (match.similarity >= 0.65
+            ? AppColors.green
+            : (match.similarity >= 0.45 ? AppColors.amber : AppColors.red));
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceMuted,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  match.pointText,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              MarkBadge(
+                awarded: match.awarded,
+                maxMarks: match.pointMaxMarks,
+              ),
+            ],
+          ),
+          if (match.matchedSpan.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Matched: “${match.matchedSpan}”',
+              style: const TextStyle(
+                fontSize: 13,
+                color: AppColors.textSecondary,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: match.similarity.clamp(0.0, 1.0),
+                    minHeight: 6,
+                    backgroundColor: const Color(0xFFE2E8F0),
+                    valueColor: AlwaysStoppedAnimation<Color>(simColor),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'sim ${match.similarity.toStringAsFixed(2)}',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: simColor,
+                ),
+              ),
+            ],
+          ),
+          if (match.isDistractorTriggered) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppColors.redSoft,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.block_rounded,
+                    size: 16,
+                    color: AppColors.red,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      match.matchedDistractorText != null &&
+                              match.matchedDistractorText!.isNotEmpty
+                          ? 'Distractor matched: “${match.matchedDistractorText}” (0 marks)'
+                          : 'Distractor matched — awarded 0 marks.',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.red,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (match.isNegationTriggered) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: AppColors.redSoft,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.do_not_disturb_on_outlined,
+                    size: 16,
+                    color: AppColors.red,
+                  ),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Explicit negation contradicts rubric concept — awarded 0 marks.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.red,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (match.isFlagged) ...[
+            const SizedBox(height: 8),
+            FlagChip(
+              code: match.flagReason ?? 'near_threshold',
+              compact: true,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

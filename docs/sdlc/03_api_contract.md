@@ -17,21 +17,26 @@
 - `GET /exams` → list of exams with counts (`question_count`, `student_count`, `answer_count`, `confirmed_count`).
 - `POST /exams` → Body: `{ "subject": "Biology", "title": "Unit Test 1", "exam_date": "2026-12-20" }`
 - `GET /exams/{exam_id}` → exam detail incl. questions & students.
-- `DELETE /exams/{exam_id}` → `204`
+- `PATCH /exams/{exam_id}` → update `subject`, `title`, or `exam_date`.
+- `DELETE /exams/{exam_id}` → `204` (cascades DB rows & unlinks stored answer images from disk).
 - `GET /exams/{exam_id}/questions` → list of questions with `rubric_sum`, `rubric_exceeds_max`, `rubric_count`, `distractor_count`.
 - `POST /exams/{exam_id}/questions` → Body: `{ "number": 1, "text": "Define osmosis", "max_marks": 3.0 }`
-- `DELETE /questions/{question_id}` → `204`
+- `PATCH /questions/{question_id}` → update `number`, `text`, or `max_marks` (caps existing answer marks if lowered).
+- `DELETE /questions/{question_id}` → `204` (unlinks stored answer images).
 - `GET /exams/{exam_id}/students` → list of students.
 - `POST /exams/{exam_id}/students` → Body: `{ "roll_no": "17", "name": "Ananya R" }`
-- `DELETE /students/{student_id}` → `204`
+- `POST /exams/{exam_id}/students/bulk` → Body: `{ "csv_text": "17, Ananya R\n18, Karthik S" }` (or `students` array); skips duplicate roll numbers and returns `{ "created_count", "skipped_count", "students" }`.
+- `PATCH /students/{student_id}` → update `roll_no` or `name`.
+- `DELETE /students/{student_id}` → `204` (unlinks stored answer images).
 
 ## 3. Rubric Points & Distractors
 - `GET /questions/{question_id}/rubric` → `{ "question": {...}, "rubric_points": [...], "non_distractor_sum": 3.0, "exceeds_max": false, "warning": null }`
 - `POST /questions/{question_id}/rubric`
   - Body: `{ "text": "Movement of water or solvent", "marks": 1.0, "keywords": ["water", "solvent"], "is_distractor": false, "parent_point_id": null }`
   - Computes & caches MiniLM embedding server-side; returns updated point + `warning` if non-distractor sum `> max_marks`.
-- `PATCH /rubric/{point_id}` → update fields & recompute cached embedding.
-- `DELETE /rubric/{point_id}` → `204`
+- `PATCH /rubric/{point_id}` → update fields, recompute cached embedding, and auto-refresh `pending_review` answers on that question.
+- `DELETE /rubric/{point_id}` → `204` (auto-refreshes `pending_review` answers).
+- `POST /questions/{question_id}/rubric/dry-run` → Body: `{ "transcript": "..." }` — previews `proposed_mark`, `flags` (incl. `distractor_matched` & `negation_mismatch`), and `point_matches` without saving an answer row.
 
 ## 4. Answer Capture, Evaluation, Review & Override
 - `POST /answers` *(multipart/form-data)*
@@ -80,13 +85,20 @@
 - `GET /answers/{answer_id}/image` → returns raw answer image bytes (requires Bearer auth or `?token=` query param for `Image.network`).
 - `PATCH /answers/{answer_id}`
   - Body (all optional):
-    - `corrected_transcript`: string — updates `corrected_transcript` (never modifies `raw_transcript`), re-runs evaluation, updates `proposed_mark` & `point_matches`.
+    - `corrected_transcript`: string — updates `corrected_transcript` (never modifies `raw_transcript`), re-runs evaluation, updates `proposed_mark` & `point_matches`, and resets status to `pending_review` unless `final_mark` or `accept` is also supplied.
+    - `reset_transcript`: bool — clears `corrected_transcript` back to `null` (reverting to `raw_transcript`) and re-evaluates.
     - `final_mark`: float — overrides mark (keeps `proposed_mark` untouched), sets `status = "overridden"`, sets `confirmed_at`.
     - `accept`: bool — sets `final_mark = proposed_mark`, `status = "confirmed"`, sets `confirmed_at`.
 - `POST /answers/{answer_id}/reevaluate` → re-runs evaluation against `corrected_transcript or raw_transcript` using latest rubric points.
+- `DELETE /answers/{answer_id}` → `204` (deletes answer row and unlinks stored image file).
 
-## 5. Results & CSV Export
+## 5. Results, Batch Confirm, Analytics & CSV Export
 - `GET /exams/{exam_id}/results`
   - Returns per-student confirmed/overridden totals, `max_possible`, `pending_count`, `override_count`.
-- `GET /exams/{exam_id}/export`
-  - Returns `text/csv` attachment (`roll_no,name,total_confirmed_marks,max_marks,answers_confirmed,answers_pending,overridden_count`).
+- `POST /exams/{exam_id}/batch-confirm`
+  - Body: `{ "min_ocr_confidence": 0.70 }` — confirms all unflagged `pending_review` answers meeting the OCR confidence floor; returns `{ "confirmed_count", "skipped_count" }`.
+- `GET /exams/{exam_id}/analytics`
+  - Returns class mean, median, highest/lowest score, score-band buckets, per-question average mark & accuracy ratio, AI-vs-teacher MAE (`mean_override_delta`), and `top_misconceptions` (most frequent distractor & negation triggers).
+- `GET /exams/{exam_id}/export?format=summary|detailed`
+  - `summary` (default): `roll_no,name,total_confirmed_marks,max_marks,answers_confirmed,answers_pending,overridden_count`
+  - `detailed`: question-by-question matrix CSV (`roll_no,name,Q1 (...),...,total_confirmed_marks,max_marks,answers_pending`).

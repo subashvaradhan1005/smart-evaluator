@@ -1,7 +1,8 @@
-"""Handwriting OCR service wrapping Hugging Face TrOCR with MPS/CPU auto-selection."""
+"""Handwriting OCR service wrapping Hugging Face TrOCR with batched MPS/CPU inference."""
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -45,13 +46,20 @@ def select_torch_device() -> str:
 
 
 class TrOCROCRService:
-    """TrOCR handwritten line recognizer with per-line mean token probability confidence."""
+    """Batched TrOCR handwritten line recognizer with thread-safe MPS/CPU execution."""
 
-    def __init__(self, model_name: str = "microsoft/trocr-small-handwritten", device: str | None = None) -> None:
+    def __init__(
+        self,
+        model_name: str = "microsoft/trocr-small-handwritten",
+        device: str | None = None,
+        batch_size: int = 8,
+    ) -> None:
         self._model_name = model_name
         self._device = device or select_torch_device()
+        self._batch_size = max(1, batch_size)
         self._processor = None
         self._model = None
+        self._lock = threading.Lock()
 
     @property
     def model_name(self) -> str:
@@ -68,16 +76,25 @@ class TrOCROCRService:
     def load(self) -> None:
         if self.is_loaded:
             return
-        from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+        with self._lock:
+            if self.is_loaded:
+                return
+            from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
-        self._processor = TrOCRProcessor.from_pretrained(self._model_name)
-        model = VisionEncoderDecoderModel.from_pretrained(self._model_name)
-        model.to(self._device)
-        model.eval()
-        self._model = model
+            processor = TrOCRProcessor.from_pretrained(self._model_name)
+            model = VisionEncoderDecoderModel.from_pretrained(self._model_name)
+            model.to(self._device)
+            model.eval()
+            self._processor = processor
+            self._model = model
 
     def transcribe_lines(self, lines: list[np.ndarray]) -> OCRResult:
-        if not lines:
+        valid_pil = [
+            Image.fromarray(line).convert("RGB")
+            for line in lines
+            if line is not None and line.size > 0
+        ]
+        if not valid_pil:
             return OCRResult(text="", confidence=0.0, line_texts=[], line_confidences=[])
 
         if not self.is_loaded:
@@ -85,41 +102,57 @@ class TrOCROCRService:
 
         import torch
 
-        assert self._processor is not None
-        assert self._model is not None
-
         line_texts: list[str] = []
         line_confidences: list[float] = []
 
-        for line in lines:
-            if line is None or line.size == 0:
-                continue
-            pil_image = Image.fromarray(line).convert("RGB")
-            inputs = self._processor(images=pil_image, return_tensors="pt")
-            pixel_values = inputs.pixel_values.to(self._device)
+        with self._lock:
+            assert self._processor is not None
+            assert self._model is not None
 
-            with torch.no_grad():
-                outputs = self._model.generate(
-                    pixel_values,
-                    max_new_tokens=64,
-                    output_scores=True,
-                    return_dict_in_generate=True,
+            eos_id = getattr(self._model.config, "eos_token_id", None)
+            pad_id = getattr(self._model.config, "pad_token_id", None)
+
+            for start in range(0, len(valid_pil), self._batch_size):
+                pil_batch = valid_pil[start : start + self._batch_size]
+                inputs = self._processor(images=pil_batch, return_tensors="pt")
+                pixel_values = inputs.pixel_values.to(self._device)
+
+                with torch.no_grad():
+                    outputs = self._model.generate(
+                        pixel_values,
+                        max_new_tokens=64,
+                        output_scores=True,
+                        return_dict_in_generate=True,
+                    )
+
+                decoded_list = self._processor.batch_decode(
+                    outputs.sequences, skip_special_tokens=True
                 )
+                scores = getattr(outputs, "scores", None) or ()
+                num_steps = len(scores)
 
-            decoded = self._processor.batch_decode(outputs.sequences, skip_special_tokens=True)[0].strip()
+                # Precompute softmax probabilities per generation step: list of (batch, vocab)
+                step_probs = [torch.softmax(step_logits.float(), dim=-1) for step_logits in scores]
 
-            scores = getattr(outputs, "scores", None) or ()
-            token_probs: list[float] = []
-            if scores:
-                generated_ids = outputs.sequences[0, -len(scores) :]
-                for step_logits, tok_id in zip(scores, generated_ids):
-                    probs = torch.softmax(step_logits[0].float(), dim=-1)
-                    token_probs.append(float(probs[int(tok_id.item())].item()))
+                for b_idx, raw_decoded in enumerate(decoded_list):
+                    decoded = raw_decoded.strip()
+                    token_probs: list[float] = []
+                    if num_steps > 0:
+                        gen_ids = outputs.sequences[b_idx, -num_steps:]
+                        for t_idx, tok_tensor in enumerate(gen_ids):
+                            tok_id = int(tok_tensor.item())
+                            if pad_id is not None and tok_id == pad_id and eos_id != pad_id:
+                                break
+                            token_probs.append(float(step_probs[t_idx][b_idx, tok_id].item()))
+                            if eos_id is not None and tok_id == eos_id:
+                                break
 
-            line_conf = float(np.clip(np.mean(token_probs), 0.0, 1.0)) if token_probs else 0.0
-            if decoded:
-                line_texts.append(decoded)
-                line_confidences.append(line_conf)
+                    line_conf = (
+                        float(np.clip(np.mean(token_probs), 0.0, 1.0)) if token_probs else 0.0
+                    )
+                    if decoded:
+                        line_texts.append(decoded)
+                        line_confidences.append(line_conf)
 
         if not line_texts:
             return OCRResult(text="", confidence=0.0, line_texts=[], line_confidences=[])

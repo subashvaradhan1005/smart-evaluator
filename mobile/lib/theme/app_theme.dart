@@ -173,6 +173,8 @@ String flagLabel(String code) {
       return 'Near threshold';
     case 'distractor_matched':
       return 'Distractor matched';
+    case 'negation_mismatch':
+      return 'Negation mismatch';
     case 'over_max_capped':
       return 'Capped at max marks';
     default:
@@ -184,6 +186,7 @@ Color flagColor(String code) {
   switch (code) {
     case 'blur_rejected':
     case 'distractor_matched':
+    case 'negation_mismatch':
     case 'blank_answer':
       return AppColors.red;
     case 'near_threshold':
@@ -200,6 +203,7 @@ Color flagBgColor(String code) {
   switch (code) {
     case 'blur_rejected':
     case 'distractor_matched':
+    case 'negation_mismatch':
     case 'blank_answer':
       return AppColors.redSoft;
     default:

@@ -6,7 +6,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 from fastapi import Request
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
@@ -45,10 +45,34 @@ engine, SessionLocal = create_engine_and_session(settings.db_path)
 
 
 def init_db(target_engine: Engine | None = None) -> None:
-    """Create all database tables if they do not already exist."""
+    """Create all database tables and ensure idempotent SQLite indexes/migrations."""
     from app import models  # noqa: F401  (register ORM metadata)
 
-    Base.metadata.create_all(bind=target_engine or engine)
+    active_engine = target_engine or engine
+    Base.metadata.create_all(bind=active_engine)
+
+    # Ensure existing SQLite databases gain unique (question_id, student_id) enforcement cleanly.
+    with active_engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                DELETE FROM answers
+                WHERE answer_id NOT IN (
+                    SELECT MAX(answer_id)
+                    FROM answers
+                    GROUP BY question_id, student_id
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_answer_question_student
+                ON answers (question_id, student_id)
+                """
+            )
+        )
 
 
 def get_db(request: Request) -> Generator[Session, None, None]:

@@ -1,4 +1,9 @@
-"""Pure OpenCV preprocessing pipeline for handwritten answer photographs."""
+"""Pure OpenCV preprocessing pipeline for handwritten answer photographs.
+
+Includes illumination normalization (shadow resistance), ruled-notebook line
+suppression for segmentation, projection-profile deskewing, blur/blank gates,
+and horizontal projection line splitting.
+"""
 
 from __future__ import annotations
 
@@ -47,27 +52,66 @@ def compute_laplacian_variance(gray: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
+def normalize_illumination(gray: np.ndarray) -> np.ndarray:
+    """Remove uneven desk/phone lighting and cast shadows via background division."""
+    if gray.size == 0:
+        return gray
+    if int(gray.max()) - int(gray.min()) < 15:
+        return gray
+    h, w = gray.shape[:2]
+    sigma = max(18.0, min(h, w) / 8.0)
+    # Morphological dilation + Gaussian blur estimates local paper background without dark ink.
+    dilated = cv2.dilate(gray, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+    bg = cv2.GaussianBlur(dilated, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    return cv2.divide(gray, np.maximum(bg, 1), scale=255)
+
+
 def otsu_binarise(gray: np.ndarray) -> np.ndarray:
-    """Binarise greyscale page with Otsu threshold. Returns binary_inv (ink=255, bg=0)."""
+    """Binarise greyscale page with illumination normalization + Otsu threshold.
+
+    Returns binary_inv (ink=255, bg=0).
+    """
     if gray.size == 0:
         return np.zeros((0, 0), dtype=np.uint8)
+    norm_gray = normalize_illumination(gray)
     # Guard uniform / near-blank images where Otsu thresholding produces arbitrary splits.
-    if int(gray.max()) - int(gray.min()) < 15:
+    if int(norm_gray.max()) - int(norm_gray.min()) < 22:
         return np.zeros_like(gray, dtype=np.uint8)
-    _, binary_inv = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    _, binary_inv = cv2.threshold(norm_gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     return binary_inv
 
 
-def _normalize_min_area_angle(raw_angle: float) -> float:
-    """Normalize cv2.minAreaRect angle across OpenCV <4.5 and >=4.5 conventions."""
-    if raw_angle < -45.0:
-        return 90.0 + raw_angle
-    if raw_angle > 45.0:
-        return raw_angle - 90.0
-    return raw_angle
+def suppress_ruled_lines(binary_inv: np.ndarray) -> np.ndarray:
+    """Remove thin full-width horizontal notebook rules from a binary mask for segmentation."""
+    if binary_inv.size == 0:
+        return binary_inv
+    height, width = binary_inv.shape[:2]
+    if width < 60 or height < 20:
+        return binary_inv
+
+    kernel_len = max(45, int(width * 0.42))
+    horiz_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_len, 1))
+    detected_rules = cv2.morphologyEx(binary_inv, cv2.MORPH_OPEN, horiz_kernel)
+    if int(np.count_nonzero(detected_rules)) == 0:
+        return binary_inv
+
+    # Only subtract thin rule bands (<= 5 px tall) so thick horizontal letter strokes remain.
+    vert_check = cv2.morphologyEx(
+        detected_rules,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (1, 6)),
+    )
+    thin_rules = cv2.subtract(detected_rules, vert_check)
+    thin_rules = cv2.dilate(thin_rules, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 2)))
+    return cv2.subtract(binary_inv, thin_rules)
 
 
-def rotate_image(image: np.ndarray, angle: float, border_value: int | tuple[int, int, int] = 255) -> np.ndarray:
+def rotate_image(
+    image: np.ndarray,
+    angle: float,
+    border_value: int | tuple[int, int, int] = 255,
+    interp: int = cv2.INTER_CUBIC,
+) -> np.ndarray:
     """Rotate an image counter-clockwise by `angle` degrees, expanding bounds to avoid clipping."""
     height, width = image.shape[:2]
     center = (width / 2.0, height / 2.0)
@@ -82,33 +126,70 @@ def rotate_image(image: np.ndarray, angle: float, border_value: int | tuple[int,
         image,
         matrix,
         (new_w, new_h),
-        flags=cv2.INTER_CUBIC,
+        flags=interp,
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=border_value,
     )
 
 
-def deskew_image(binary_inv: np.ndarray, gray: np.ndarray) -> tuple[np.ndarray, float]:
-    """Estimate dominant text skew via cv2.minAreaRect and rotate gray image to compensate.
+def _projection_score(mask: np.ndarray, angle: float) -> float:
+    rotated = mask if angle == 0.0 else rotate_image(mask, angle, border_value=0, interp=cv2.INTER_NEAREST)
+    row_sums = np.sum(rotated > 0, axis=1, dtype=np.float32)
+    # Sum of squared differences between adjacent rows + global variance peaks sharply when lines are horizontal.
+    diffs = np.diff(row_sums)
+    return float(np.var(row_sums) + 0.5 * np.mean(diffs * diffs))
 
-    Ignores tiny angles (<0.5 deg) and implausible angles (>30 deg).
+
+def deskew_image(binary_inv: np.ndarray, gray: np.ndarray) -> tuple[np.ndarray, float]:
+    """Estimate dominant text baseline skew via projection-profile variance maximization.
+
+    Immune to uneven paragraph line lengths that bias `cv2.minAreaRect`.
+    Ignores tiny angles (<0.5 deg) and searches [-15, +15] degrees.
     Returns (deskewed_gray, applied_angle_degrees).
     """
-    coords = np.column_stack(np.where(binary_inv > 0))
-    if coords.shape[0] < 50:
+    if binary_inv.size == 0 or int(np.count_nonzero(binary_inv)) < 50:
         return gray, 0.0
 
-    # cv2.minAreaRect expects (x, y) = (col, row).
-    points = coords[:, ::-1].astype(np.float32)
-    _, _, raw_angle = cv2.minAreaRect(points)
-    angle = _normalize_min_area_angle(float(raw_angle))
+    h, w = binary_inv.shape[:2]
+    max_dim = max(h, w)
+    if max_dim > 500:
+        scale = 500.0 / max_dim
+        small = cv2.resize(
+            binary_inv,
+            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+            interpolation=cv2.INTER_NEAREST,
+        )
+    else:
+        small = binary_inv
 
-    if abs(angle) < 0.5 or abs(angle) > 30.0:
+    base_score = _projection_score(small, 0.0)
+    best_angle = 0.0
+    best_score = base_score
+
+    for coarse in range(-15, 16, 1):
+        if coarse == 0:
+            continue
+        score = _projection_score(small, float(coarse))
+        if score > best_score:
+            best_score = score
+            best_angle = float(coarse)
+
+    for step in (-0.75, -0.5, -0.25, 0.25, 0.5, 0.75):
+        cand = best_angle + step
+        if abs(cand) > 15.0:
+            continue
+        score = _projection_score(small, cand)
+        if score > best_score:
+            best_score = score
+            best_angle = cand
+
+    # Require meaningful projection improvement over 0° to avoid rotating crisp horizontal pages.
+    if abs(best_angle) < 0.5 or best_score <= base_score * 1.03:
         return gray, 0.0
 
     border_fill = int(np.median(gray)) if gray.size > 0 else 255
-    rotated = rotate_image(gray, angle, border_value=border_fill)
-    return rotated, angle
+    rotated = rotate_image(gray, best_angle, border_value=border_fill)
+    return rotated, round(best_angle, 2)
 
 
 def segment_lines_projection(binary_inv: np.ndarray, original_rgb: np.ndarray) -> list[np.ndarray]:
@@ -116,8 +197,9 @@ def segment_lines_projection(binary_inv: np.ndarray, original_rgb: np.ndarray) -
     if binary_inv.size == 0 or original_rgb.size == 0:
         return []
 
-    height, width = binary_inv.shape[:2]
-    proj = np.count_nonzero(binary_inv > 0, axis=1)
+    clean_bin = suppress_ruled_lines(binary_inv)
+    height, width = clean_bin.shape[:2]
+    proj = np.count_nonzero(clean_bin > 0, axis=1)
     peak = int(proj.max())
     if peak == 0:
         return []
@@ -150,7 +232,7 @@ def segment_lines_projection(binary_inv: np.ndarray, original_rgb: np.ndarray) -
         band_h = y1 - y0
         if band_h < 6:
             continue
-        band_bin = binary_inv[y0:y1, :]
+        band_bin = clean_bin[y0:y1, :]
         ink_pixels = int(np.count_nonzero(band_bin > 0))
         if ink_pixels < 12:
             continue
@@ -180,11 +262,16 @@ def preprocess_answer_image(raw: bytes, config: PreprocessingConfig) -> Preproce
     rgb = load_image_bytes(raw)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
-    binary_inv = otsu_binarise(gray)
-    fg_ratio = float(np.count_nonzero(binary_inv) / binary_inv.size) if binary_inv.size > 0 else 0.0
+    raw_binary_inv = otsu_binarise(gray)
+    clean_binary_inv = suppress_ruled_lines(raw_binary_inv)
+    fg_ratio = (
+        float(np.count_nonzero(clean_binary_inv) / clean_binary_inv.size)
+        if clean_binary_inv.size > 0
+        else 0.0
+    )
     blur_score = compute_laplacian_variance(gray)
 
-    # Check blank BEFORE blur because a uniform white page has Laplacian variance ~0.0.
+    # Check blank BEFORE blur because a uniform white/ruled page has low ink or low variance.
     is_blank = fg_ratio < config.blank_fg_ratio_min
     if is_blank:
         return PreprocessResult(
@@ -215,14 +302,14 @@ def preprocess_answer_image(raw: bytes, config: PreprocessingConfig) -> Preproce
             flags=["blur_rejected"],
         )
 
-    deskewed_gray, angle = deskew_image(binary_inv, gray)
+    deskewed_gray, angle = deskew_image(clean_binary_inv, gray)
     if angle != 0.0:
         border_rgb = tuple(int(v) for v in np.median(rgb.reshape(-1, 3), axis=0))
         deskewed_rgb = rotate_image(rgb, angle, border_value=border_rgb)
-        deskewed_bin = otsu_binarise(deskewed_gray)
+        deskewed_bin = suppress_ruled_lines(otsu_binarise(deskewed_gray))
     else:
         deskewed_rgb = rgb
-        deskewed_bin = binary_inv
+        deskewed_bin = clean_binary_inv
 
     lines = segment_lines_projection(deskewed_bin, deskewed_rgb)
     flags: list[str] = []

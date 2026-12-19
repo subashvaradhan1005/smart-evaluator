@@ -46,6 +46,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
     super.dispose();
   }
 
+  bool get _hasUnsavedTranscriptChanges =>
+      _transcriptCtrl.text.trim() != _answer.activeTranscript.trim();
+
   void _applyUpdatedAnswer(AnswerDetail updated) {
     setState(() {
       _answer = updated;
@@ -58,13 +61,46 @@ class _ReviewScreenState extends State<ReviewScreen> {
   }
 
   Future<void> _acceptProposed() async {
+    if (_hasUnsavedTranscriptChanges && _transcriptCtrl.text.trim().isNotEmpty) {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Unsaved Transcript Edits'),
+          content: const Text(
+            'You edited the OCR transcript without re-evaluating. Would you like to save & re-evaluate first, or discard edits and accept the current proposed mark?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('cancel'),
+              child: const Text('Cancel'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop('discard'),
+              child: const Text('Accept Without Saving'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop('save'),
+              child: const Text('Save & Re-evaluate'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null || choice == 'cancel') return;
+      if (choice == 'save') {
+        await _saveTranscriptAndReeval();
+        return;
+      }
+    }
+
     setState(() => _busy = true);
     try {
-      final updated = await context.read<AppState>().api.patchAnswer(
-            answerId: _answer.answerId,
-            accept: true,
-          );
+      final app = context.read<AppState>();
+      final updated = await app.api.patchAnswer(
+        answerId: _answer.answerId,
+        accept: true,
+      );
       if (!mounted) return;
+      app.notifyWorkspaceChanged();
       _applyUpdatedAnswer(updated);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -86,75 +122,25 @@ class _ReviewScreenState extends State<ReviewScreen> {
   }
 
   Future<void> _showOverrideDialog() async {
-    final markCtrl = TextEditingController(
-      text: formatMarks(_answer.effectiveMark),
-    );
-    final formKey = GlobalKey<FormState>();
-
     final chosen = await showDialog<double>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Override Final Mark'),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Proposed mark: ${formatMarks(_answer.proposedMark)} / ${formatMarks(_answer.maxMarks)}',
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: markCtrl,
-                autofocus: true,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: 'Final Mark (0 to ${formatMarks(_answer.maxMarks)})',
-                ),
-                validator: (v) {
-                  final d = double.tryParse(v?.trim() ?? '');
-                  if (d == null || d < 0) return 'Enter a valid mark >= 0';
-                  if (d > _answer.maxMarks) {
-                    return 'Cannot exceed ${formatMarks(_answer.maxMarks)}';
-                  }
-                  return null;
-                },
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.navy),
-            onPressed: () {
-              if (!(formKey.currentState?.validate() ?? false)) return;
-              Navigator.of(ctx).pop(double.parse(markCtrl.text.trim()));
-            },
-            child: const Text('Save Override'),
-          ),
-        ],
+      builder: (_) => _OverrideMarkDialog(
+        proposedMark: _answer.proposedMark,
+        effectiveMark: _answer.effectiveMark,
+        maxMarks: _answer.maxMarks,
       ),
     );
-
-    markCtrl.dispose();
     if (chosen == null || !mounted) return;
 
     setState(() => _busy = true);
     try {
-      final updated = await context.read<AppState>().api.patchAnswer(
-            answerId: _answer.answerId,
-            finalMark: chosen,
-          );
+      final app = context.read<AppState>();
+      final updated = await app.api.patchAnswer(
+        answerId: _answer.answerId,
+        finalMark: chosen,
+      );
       if (!mounted) return;
+      app.notifyWorkspaceChanged();
       _applyUpdatedAnswer(updated);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -186,11 +172,13 @@ class _ReviewScreenState extends State<ReviewScreen> {
     FocusScope.of(context).unfocus();
     setState(() => _busy = true);
     try {
-      final updated = await context.read<AppState>().api.patchAnswer(
-            answerId: _answer.answerId,
-            correctedTranscript: text,
-          );
+      final app = context.read<AppState>();
+      final updated = await app.api.patchAnswer(
+        answerId: _answer.answerId,
+        correctedTranscript: text,
+      );
       if (!mounted) return;
+      app.notifyWorkspaceChanged();
       _applyUpdatedAnswer(updated);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -208,14 +196,40 @@ class _ReviewScreenState extends State<ReviewScreen> {
     }
   }
 
+  Future<void> _resetToRawTranscript() async {
+    FocusScope.of(context).unfocus();
+    setState(() => _busy = true);
+    try {
+      final app = context.read<AppState>();
+      final updated = await app.api.patchAnswer(
+        answerId: _answer.answerId,
+        resetTranscript: true,
+      );
+      if (!mounted) return;
+      app.notifyWorkspaceChanged();
+      _applyUpdatedAnswer(updated);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Reverted to original raw OCR transcript & re-evaluated.'),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(backgroundColor: AppColors.red, content: Text(e.message)),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _reevaluateOnly() async {
     setState(() => _busy = true);
     try {
-      final updated = await context
-          .read<AppState>()
-          .api
-          .reevaluateAnswer(_answer.answerId);
+      final app = context.read<AppState>();
+      final updated = await app.api.reevaluateAnswer(_answer.answerId);
       if (!mounted) return;
+      app.notifyWorkspaceChanged();
       _applyUpdatedAnswer(updated);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Re-evaluated against latest rubric.')),
@@ -230,10 +244,36 @@ class _ReviewScreenState extends State<ReviewScreen> {
     }
   }
 
+  void _openFullScreenPhoto(String imageUrl, Map<String, String> headers) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            title: Text('${_answer.studentRollNo} · Answer Photo'),
+          ),
+          body: Center(
+            child: InteractiveViewer(
+              minScale: 0.8,
+              maxScale: 5.0,
+              child: Image.network(
+                imageUrl,
+                headers: headers,
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
-    final imageUrl = app.api.authenticatedImageUrl(_answer.imageUrl);
+    final imageUrl = app.api.resolveImageUrl(_answer.imageUrl);
+    final imageHeaders = app.api.imageAuthHeaders;
 
     final statusColor = _answer.isConfirmed
         ? AppColors.green
@@ -401,7 +441,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
             title: 'Evidence Breakdown (${_answer.pointMatches.length})',
             icon: Icons.fact_check_outlined,
             expanded: _evidenceExpanded,
-            onToggle: () => setState(() => _evidenceExpanded = !_evidenceExpanded),
+            onToggle: () =>
+                setState(() => _evidenceExpanded = !_evidenceExpanded),
             child: _answer.pointMatches.isEmpty
                 ? const Text(
                     'No rubric point matches recorded.',
@@ -409,7 +450,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                   )
                 : Column(
                     children: _answer.pointMatches
-                        .map((m) => _PointMatchCard(match: m))
+                        .map((m) => PointMatchCard(match: m))
                         .toList(),
                   ),
           ),
@@ -459,24 +500,35 @@ class _ReviewScreenState extends State<ReviewScreen> {
                   ],
                 ),
                 if (_answer.correctedTranscript != null) ...[
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        minimumSize: const Size(0, 32),
+                  Row(
+                    children: [
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          minimumSize: const Size(0, 32),
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _showRawTranscript = !_showRawTranscript;
+                          });
+                        },
+                        child: Text(
+                          _showRawTranscript
+                              ? 'Hide raw OCR'
+                              : 'View raw OCR',
+                        ),
                       ),
-                      onPressed: () {
-                        setState(() {
-                          _showRawTranscript = !_showRawTranscript;
-                        });
-                      },
-                      child: Text(
-                        _showRawTranscript
-                            ? 'Hide raw OCR transcript'
-                            : 'View raw OCR transcript',
+                      const Spacer(),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.coral,
+                          minimumSize: const Size(0, 32),
+                        ),
+                        onPressed: _busy ? null : _resetToRawTranscript,
+                        icon: const Icon(Icons.restore_rounded, size: 16),
+                        label: const Text('Reset to Raw'),
                       ),
-                    ),
+                    ],
                   ),
                   if (_showRawTranscript)
                     Container(
@@ -508,9 +560,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
           const SizedBox(height: 10),
 
-          // Collapsible Original Photo section
+          // Collapsible Original Photo section with pinch-to-zoom
           _SectionCard(
-            title: 'Original Answer Photo',
+            title: 'Original Answer Photo (Pinch to Zoom)',
             icon: Icons.image_outlined,
             expanded: _photoExpanded,
             onToggle: () => setState(() => _photoExpanded = !_photoExpanded),
@@ -519,43 +571,63 @@ class _ReviewScreenState extends State<ReviewScreen> {
                     'No photo URL available.',
                     style: TextStyle(color: AppColors.textMuted),
                   )
-                : ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      constraints: const BoxConstraints(maxHeight: 340),
-                      color: const Color(0xFFE2E8F0),
-                      child: Image.network(
-                        imageUrl,
-                        fit: BoxFit.contain,
-                        loadingBuilder: (ctx, child, progress) {
-                          if (progress == null) return child;
-                          return const SizedBox(
-                            height: 180,
-                            child: Center(child: CircularProgressIndicator()),
-                          );
-                        },
-                        errorBuilder: (_, __, ___) => const SizedBox(
-                          height: 140,
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.broken_image_outlined,
-                                  color: AppColors.textMuted,
-                                  size: 32,
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          constraints: const BoxConstraints(maxHeight: 340),
+                          color: const Color(0xFFE2E8F0),
+                          child: InteractiveViewer(
+                            minScale: 1.0,
+                            maxScale: 4.5,
+                            child: Image.network(
+                              imageUrl,
+                              headers: imageHeaders,
+                              fit: BoxFit.contain,
+                              loadingBuilder: (ctx, child, progress) {
+                                if (progress == null) return child;
+                                return const SizedBox(
+                                  height: 180,
+                                  child: Center(
+                                    child: CircularProgressIndicator(),
+                                  ),
+                                );
+                              },
+                              errorBuilder: (_, __, ___) => const SizedBox(
+                                height: 140,
+                                child: Center(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.broken_image_outlined,
+                                        color: AppColors.textMuted,
+                                        size: 32,
+                                      ),
+                                      SizedBox(height: 6),
+                                      Text(
+                                        'Could not load photo from server.',
+                                        style: TextStyle(
+                                          color: AppColors.textMuted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                SizedBox(height: 6),
-                                Text(
-                                  'Could not load photo from server.',
-                                  style: TextStyle(color: AppColors.textMuted),
-                                ),
-                              ],
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
+                      TextButton.icon(
+                        onPressed: () =>
+                            _openFullScreenPhoto(imageUrl, imageHeaders),
+                        icon: const Icon(Icons.fullscreen_rounded, size: 18),
+                        label: const Text('Full Screen Zoom'),
+                      ),
+                    ],
                   ),
           ),
         ],
@@ -674,131 +746,119 @@ class _SectionCard extends StatelessWidget {
   }
 }
 
-class _PointMatchCard extends StatelessWidget {
-  const _PointMatchCard({required this.match});
+class _OverrideMarkDialog extends StatefulWidget {
+  const _OverrideMarkDialog({
+    required this.proposedMark,
+    required this.effectiveMark,
+    required this.maxMarks,
+  });
 
-  final PointMatch match;
+  final double proposedMark;
+  final double effectiveMark;
+  final double maxMarks;
+
+  @override
+  State<_OverrideMarkDialog> createState() => _OverrideMarkDialogState();
+}
+
+class _OverrideMarkDialogState extends State<_OverrideMarkDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _markCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _markCtrl = TextEditingController(text: formatMarks(widget.effectiveMark));
+  }
+
+  @override
+  void dispose() {
+    _markCtrl.dispose();
+    super.dispose();
+  }
+
+  void _adjustBy(double delta) {
+    final cur = double.tryParse(_markCtrl.text.trim()) ?? widget.effectiveMark;
+    final clamped = (cur + delta).clamp(0.0, widget.maxMarks);
+    _markCtrl.text = formatMarks(clamped);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final border = match.isDistractorTriggered
-        ? AppColors.red
-        : (match.isNearThreshold ? AppColors.amber : AppColors.border);
-    final simColor = match.isDistractorTriggered
-        ? AppColors.red
-        : (match.similarity >= 0.65
-            ? AppColors.green
-            : (match.similarity >= 0.45 ? AppColors.amber : AppColors.red));
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceMuted,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Text(
-                  match.pointText,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              MarkBadge(
-                awarded: match.awarded,
-                maxMarks: match.pointMaxMarks,
-              ),
-            ],
-          ),
-          if (match.matchedSpan.isNotEmpty) ...[
-            const SizedBox(height: 6),
+    return AlertDialog(
+      title: const Text('Override Final Mark'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             Text(
-              'Matched: “${match.matchedSpan}”',
+              'Proposed mark: ${formatMarks(widget.proposedMark)} / ${formatMarks(widget.maxMarks)}',
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 13.5,
                 color: AppColors.textSecondary,
-                fontStyle: FontStyle.italic,
               ),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _markCtrl,
+              autofocus: true,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Final Mark (0 to ${formatMarks(widget.maxMarks)})',
+              ),
+              validator: (v) {
+                final d = double.tryParse(v?.trim() ?? '');
+                if (d == null || d < 0) return 'Enter a valid mark >= 0';
+                if (d > widget.maxMarks) {
+                  return 'Cannot exceed ${formatMarks(widget.maxMarks)}';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                ActionChip(
+                  label: const Text('0'),
+                  onPressed: () => _markCtrl.text = '0',
+                ),
+                ActionChip(
+                  label: const Text('-0.5'),
+                  onPressed: () => _adjustBy(-0.5),
+                ),
+                ActionChip(
+                  label: const Text('+0.5'),
+                  onPressed: () => _adjustBy(0.5),
+                ),
+                ActionChip(
+                  label: Text('Max (${formatMarks(widget.maxMarks)})'),
+                  onPressed: () =>
+                      _markCtrl.text = formatMarks(widget.maxMarks),
+                ),
+              ],
             ),
           ],
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: match.similarity.clamp(0.0, 1.0),
-                    minHeight: 6,
-                    backgroundColor: const Color(0xFFE2E8F0),
-                    valueColor: AlwaysStoppedAnimation<Color>(simColor),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                'sim ${match.similarity.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: simColor,
-                ),
-              ),
-            ],
-          ),
-          if (match.isDistractorTriggered) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: AppColors.redSoft,
-                borderRadius: BorderRadius.circular(7),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(
-                    Icons.block_rounded,
-                    size: 16,
-                    color: AppColors.red,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      match.matchedDistractorText != null &&
-                              match.matchedDistractorText!.isNotEmpty
-                          ? 'Distractor matched: “${match.matchedDistractorText}” (0 marks)'
-                          : 'Distractor matched — awarded 0 marks.',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.red,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ] else if (match.isFlagged) ...[
-            const SizedBox(height: 8),
-            FlagChip(
-              code: match.flagReason ?? 'near_threshold',
-              compact: true,
-            ),
-          ],
-        ],
+        ),
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: AppColors.navy),
+          onPressed: () {
+            if (!(_formKey.currentState?.validate() ?? false)) return;
+            Navigator.of(context).pop(double.parse(_markCtrl.text.trim()));
+          },
+          child: const Text('Save Override'),
+        ),
+      ],
     );
   }
 }

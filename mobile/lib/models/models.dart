@@ -362,6 +362,9 @@ class PointMatch {
       matchedDistractorId != null ||
       (flagReason ?? '').contains('distractor');
 
+  bool get isNegationTriggered =>
+      (flagReason ?? '').contains('negation');
+
   bool get isNearThreshold => (flagReason ?? '').contains('near_threshold');
 
   factory PointMatch.fromJson(Map<String, dynamic> json) {
@@ -398,12 +401,15 @@ class PointMatch {
 class AnswerSummary {
   const AnswerSummary({
     required this.answerId,
+    this.examId = 0,
     required this.questionId,
+    this.questionNumber = 0,
     required this.questionText,
     required this.maxMarks,
     required this.studentId,
     required this.studentRollNo,
     required this.studentName,
+    this.ocrConfidence = 0.0,
     required this.proposedMark,
     this.finalMark,
     required this.status,
@@ -413,12 +419,15 @@ class AnswerSummary {
   });
 
   final int answerId;
+  final int examId;
   final int questionId;
+  final int questionNumber;
   final String questionText;
   final double maxMarks;
   final int studentId;
   final String studentRollNo;
   final String studentName;
+  final double ocrConfidence;
   final double proposedMark;
   final double? finalMark;
   final String status;
@@ -428,16 +437,20 @@ class AnswerSummary {
 
   double get effectiveMark => finalMark ?? proposedMark;
   bool get isConfirmed => status == 'confirmed' || status == 'overridden';
+  bool get isOverridden => status == 'overridden';
 
   factory AnswerSummary.fromJson(Map<String, dynamic> json) {
     return AnswerSummary(
       answerId: _asInt(json['answer_id'] ?? json['id']),
+      examId: _asInt(json['exam_id']),
       questionId: _asInt(json['question_id']),
+      questionNumber: _asInt(json['question_number']),
       questionText: (json['question_text'] ?? '').toString(),
       maxMarks: _asDouble(json['max_marks']),
       studentId: _asInt(json['student_id']),
       studentRollNo: (json['student_roll_no'] ?? '').toString(),
       studentName: (json['student_name'] ?? '').toString(),
+      ocrConfidence: _asDouble(json['ocr_confidence']).clamp(0.0, 1.0),
       proposedMark: _asDouble(json['proposed_mark']),
       finalMark: _asNullableDouble(json['final_mark']),
       status: (json['status'] ?? 'pending_review').toString(),
@@ -449,12 +462,15 @@ class AnswerSummary {
 
   Map<String, dynamic> toJson() => {
         'answer_id': answerId,
+        'exam_id': examId,
         'question_id': questionId,
+        'question_number': questionNumber,
         'question_text': questionText,
         'max_marks': maxMarks,
         'student_id': studentId,
         'student_roll_no': studentRollNo,
         'student_name': studentName,
+        'ocr_confidence': ocrConfidence,
         'proposed_mark': proposedMark,
         'final_mark': finalMark,
         'status': status,
@@ -753,4 +769,230 @@ class QueuedSubmission {
         'last_error': lastError,
         'is_rejected': isRejected,
       };
+}
+
+class BulkStudentImportResult {
+  const BulkStudentImportResult({
+    required this.createdCount,
+    required this.skippedCount,
+    required this.students,
+  });
+
+  final int createdCount;
+  final int skippedCount;
+  final List<Student> students;
+
+  factory BulkStudentImportResult.fromJson(Map<String, dynamic> json) {
+    final raw = json['students'];
+    final list = raw is List
+        ? raw.whereType<Map<String, dynamic>>().map(Student.fromJson).toList()
+        : <Student>[];
+    return BulkStudentImportResult(
+      createdCount: _asInt(json['created_count']),
+      skippedCount: _asInt(json['skipped_count']),
+      students: list,
+    );
+  }
+}
+
+class RubricDryRunResult {
+  const RubricDryRunResult({
+    required this.questionId,
+    required this.maxMarks,
+    required this.proposedMark,
+    required this.rawTotal,
+    required this.flags,
+    required this.pointMatches,
+  });
+
+  final int questionId;
+  final double maxMarks;
+  final double proposedMark;
+  final double rawTotal;
+  final List<String> flags;
+  final List<PointMatch> pointMatches;
+
+  factory RubricDryRunResult.fromJson(Map<String, dynamic> json) {
+    final raw = json['point_matches'];
+    final matches = raw is List
+        ? raw.whereType<Map<String, dynamic>>().map(PointMatch.fromJson).toList()
+        : <PointMatch>[];
+    return RubricDryRunResult(
+      questionId: _asInt(json['question_id']),
+      maxMarks: _asDouble(json['max_marks']),
+      proposedMark: _asDouble(json['proposed_mark']),
+      rawTotal: _asDouble(json['raw_total']),
+      flags: _asStringList(json['flags']),
+      pointMatches: matches,
+    );
+  }
+}
+
+class BatchConfirmResult {
+  const BatchConfirmResult({
+    required this.confirmedCount,
+    required this.skippedCount,
+  });
+
+  final int confirmedCount;
+  final int skippedCount;
+
+  factory BatchConfirmResult.fromJson(Map<String, dynamic> json) {
+    return BatchConfirmResult(
+      confirmedCount: _asInt(json['confirmed_count']),
+      skippedCount: _asInt(json['skipped_count']),
+    );
+  }
+}
+
+class ScoreBucket {
+  const ScoreBucket({
+    required this.label,
+    required this.count,
+  });
+
+  final String label;
+  final int count;
+
+  factory ScoreBucket.fromJson(Map<String, dynamic> json) {
+    return ScoreBucket(
+      label: (json['label'] ?? '').toString(),
+      count: _asInt(json['count']),
+    );
+  }
+}
+
+class QuestionAnalytics {
+  const QuestionAnalytics({
+    required this.questionId,
+    required this.number,
+    required this.text,
+    required this.maxMarks,
+    required this.gradedCount,
+    required this.pendingCount,
+    required this.averageMark,
+    required this.accuracyRatio,
+  });
+
+  final int questionId;
+  final int number;
+  final String text;
+  final double maxMarks;
+  final int gradedCount;
+  final int pendingCount;
+  final double averageMark;
+  final double accuracyRatio;
+
+  factory QuestionAnalytics.fromJson(Map<String, dynamic> json) {
+    return QuestionAnalytics(
+      questionId: _asInt(json['question_id']),
+      number: _asInt(json['number'], 1),
+      text: (json['text'] ?? '').toString(),
+      maxMarks: _asDouble(json['max_marks']),
+      gradedCount: _asInt(json['graded_count']),
+      pendingCount: _asInt(json['pending_count']),
+      averageMark: _asDouble(json['average_mark']),
+      accuracyRatio: _asDouble(json['accuracy_ratio']).clamp(0.0, 1.0),
+    );
+  }
+}
+
+class MisconceptionAnalytics {
+  const MisconceptionAnalytics({
+    required this.questionNumber,
+    required this.label,
+    required this.kind,
+    required this.triggerCount,
+  });
+
+  final int questionNumber;
+  final String label;
+  final String kind;
+  final int triggerCount;
+
+  factory MisconceptionAnalytics.fromJson(Map<String, dynamic> json) {
+    return MisconceptionAnalytics(
+      questionNumber: _asInt(json['question_number'], 1),
+      label: (json['label'] ?? '').toString(),
+      kind: (json['kind'] ?? 'distractor').toString(),
+      triggerCount: _asInt(json['trigger_count']),
+    );
+  }
+}
+
+class ExamAnalytics {
+  const ExamAnalytics({
+    required this.examId,
+    required this.examTitle,
+    required this.subject,
+    required this.maxMarks,
+    required this.studentCount,
+    required this.gradedStudentCount,
+    required this.meanScore,
+    required this.medianScore,
+    required this.highestScore,
+    required this.lowestScore,
+    required this.totalAnswers,
+    required this.confirmedCount,
+    required this.pendingCount,
+    required this.overriddenCount,
+    required this.meanOverrideDelta,
+    required this.scoreBuckets,
+    required this.questionStats,
+    required this.topMisconceptions,
+  });
+
+  final int examId;
+  final String examTitle;
+  final String subject;
+  final double maxMarks;
+  final int studentCount;
+  final int gradedStudentCount;
+  final double meanScore;
+  final double medianScore;
+  final double highestScore;
+  final double lowestScore;
+  final int totalAnswers;
+  final int confirmedCount;
+  final int pendingCount;
+  final int overriddenCount;
+  final double meanOverrideDelta;
+  final List<ScoreBucket> scoreBuckets;
+  final List<QuestionAnalytics> questionStats;
+  final List<MisconceptionAnalytics> topMisconceptions;
+
+  factory ExamAnalytics.fromJson(Map<String, dynamic> json) {
+    final bucketsRaw = json['score_buckets'];
+    final qRaw = json['question_stats'];
+    final mRaw = json['top_misconceptions'];
+    return ExamAnalytics(
+      examId: _asInt(json['exam_id']),
+      examTitle: (json['exam_title'] ?? '').toString(),
+      subject: (json['subject'] ?? '').toString(),
+      maxMarks: _asDouble(json['max_marks']),
+      studentCount: _asInt(json['student_count']),
+      gradedStudentCount: _asInt(json['graded_student_count']),
+      meanScore: _asDouble(json['mean_score']),
+      medianScore: _asDouble(json['median_score']),
+      highestScore: _asDouble(json['highest_score']),
+      lowestScore: _asDouble(json['lowest_score']),
+      totalAnswers: _asInt(json['total_answers']),
+      confirmedCount: _asInt(json['confirmed_count']),
+      pendingCount: _asInt(json['pending_count']),
+      overriddenCount: _asInt(json['overridden_count']),
+      meanOverrideDelta: _asDouble(json['mean_override_delta']),
+      scoreBuckets: bucketsRaw is List
+          ? bucketsRaw.whereType<Map<String, dynamic>>().map(ScoreBucket.fromJson).toList()
+          : const [],
+      questionStats: qRaw is List
+          ? qRaw.whereType<Map<String, dynamic>>().map(QuestionAnalytics.fromJson).toList()
+          : const [],
+      topMisconceptions: mRaw is List
+          ? mRaw
+              .whereType<Map<String, dynamic>>()
+              .map(MisconceptionAnalytics.fromJson)
+              .toList()
+          : const [],
+    );
+  }
 }

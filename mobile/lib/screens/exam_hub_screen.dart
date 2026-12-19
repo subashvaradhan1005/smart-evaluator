@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'analytics_screen.dart';
 import 'capture_screen.dart';
 import 'questions_screen.dart';
 import 'queue_screen.dart';
@@ -46,24 +47,29 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
 
+    final rev = app.workspaceVersion;
     final screens = [
       CaptureScreen(
         exam: widget.exam,
         embedded: true,
         initialQuestionId: _captureQuestionId,
+        workspaceVersion: rev,
       ),
       QuestionsScreen(
         exam: widget.exam,
         embedded: true,
         onCaptureQuestion: _jumpToCapture,
+        workspaceVersion: rev,
       ),
       StudentsScreen(
         exam: widget.exam,
         embedded: true,
+        workspaceVersion: rev,
       ),
       ResultsScreen(
         exam: widget.exam,
         embedded: true,
+        workspaceVersion: rev,
       ),
     ];
 
@@ -87,6 +93,17 @@ class _ExamHubScreenState extends State<ExamHubScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Class Analytics',
+            icon: const Icon(Icons.insights_rounded),
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => AnalyticsScreen(exam: widget.exam),
+                ),
+              );
+            },
+          ),
           Stack(
             alignment: Alignment.center,
             children: [

@@ -4,11 +4,11 @@
 
 | Tier | Scope | Tool | Result |
 | --- | --- | --- | --- |
-| **1. Unit Tests (Backend)** | `evaluator.py` (13 tests) + `preprocessing.py` (6 tests) | `pytest` | **19 / 19 PASSED** |
-| **2. Integration Tests (API)** | Full REST lifecycle (`health`, `auth`, CRUD, rubric warning, answer upload, blur 422, low OCR flag, transcript correction, override, CSV export, owner isolation) | `pytest` + `TestClient` | **9 / 9 PASSED** |
-| **3. Unit Tests (Mobile)** | Dart JSON models, `ApiException` network vs `422 blur_rejected`, `OfflineQueueService` persistence & retry | `flutter test` | **10 / 10 PASSED** |
-| **4. Static Analysis (Mobile)** | Full Dart/Flutter codebase | `flutter analyze` | **0 errors, 0 warnings** (26 Flutter 3.50 deprecation `info` notices) |
-| **5. Live End-to-End ML Smoke Test** | Real offline `OpenCV -> TrOCR (trocr-small-handwritten) -> MiniLM (all-MiniLM-L6-v2)` on 3-line answer images (`HF_HUB_OFFLINE=1`) | Python CLI | **PASSED** (1.04s total CPU; faster with MPS outside sandbox) |
+| **1. Unit Tests (Backend)** | `evaluator.py` (16 tests incl. polarity/negation & dim-mismatch) + `preprocessing.py` (9 tests incl. shadows, ruled notebook lines & projection deskew) | `pytest` | **25 / 25 PASSED** |
+| **2. Integration Tests (API)** | Full REST lifecycle (`health`, `auth`, CRUD + `PATCH`, duplicate-answer upsert, disk image cleanup, bulk CSV student import, rubric dry-run sandbox, batch-confirm, analytics, summary + matrix CSV export, owner isolation) | `pytest` + `TestClient` | **15 / 15 PASSED** |
+| **3. Offline Golden ML Test** | Real offline batched `TrOCR (trocr-small-handwritten)` + `MiniLM (all-MiniLM-L6-v2)` on `demo_samples/` (`3/3` correct, `2/3` distractor, `2/3` negation mismatch) | `pytest -m ml` | **1 / 1 PASSED** *(41/41 backend total)* |
+| **4. Unit & Widget Tests (Mobile)** | Dart JSON models, `ApiException`, `OfflineQueueService` + Flutter Widget tests (`LoginScreen`, `ReviewScreen` Table 8 auto-expand & dirty-transcript guard, `AnalyticsScreen`, `StudentScriptScreen`, `StudentsScreen` bulk CSV, `RubricEditorScreen` dry-run sandbox) | `flutter test` | **17 / 17 PASSED** |
+| **5. Static Analysis (Mobile)** | Full Dart/Flutter codebase (zero errors, zero warnings, zero widget/color deprecations) | `flutter analyze` | **0 errors, 0 warnings** |
 
 ## 2. Live Offline End-to-End ML Results
 

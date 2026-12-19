@@ -302,3 +302,55 @@ def test_unlinked_global_distractor_fallback(fake_embedder: ConceptFakeEmbedder)
     assert res.proposed_mark == 0.0
     assert res.point_matches[0].matched_distractor_id == 20
     assert res.point_matches[0].flag_reason == "distractor_matched"
+
+
+def test_negation_contradiction_rejected(fake_embedder: ConceptFakeEmbedder) -> None:
+    """Explicit negation ('does not move') must not receive full marks even without a distractor."""
+    transcript = (
+        "water does not move; across a semi-permeable membrane "
+        "from low to high solute concentration"
+    )
+    res = evaluate_answer(transcript, _osmosis_rubric(), 3.0, fake_embedder, DummyConfig())
+    by_id = {pm.point_id: pm for pm in res.point_matches}
+    assert by_id[1].awarded == 0.0
+    assert by_id[1].is_flagged is True
+    assert by_id[1].flag_reason == "negation_mismatch"
+    assert by_id[2].awarded == 1.0
+    assert by_id[3].awarded == 1.0
+    assert res.proposed_mark == 2.0
+    assert "negation_mismatch" in res.flags
+
+
+def test_negated_rubric_point_matches_negated_student_span() -> None:
+    """A rubric point that expects negation ('Does not require ATP') matches negated spans."""
+    emb = ConceptFakeEmbedder(
+        overrides={
+            "does not require atp": np.array([1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32),
+            "passive transport does not use atp": np.array([0.92, 0.39, 0, 0, 0, 0, 0, 0], dtype=np.float32),
+            "active transport requires atp": np.array([0.88, 0.47, 0, 0, 0, 0, 0, 0], dtype=np.float32),
+        }
+    )
+    rubric = [RubricItem(point_id=1, text="Does not require ATP", marks=1.0)]
+
+    ok_res = evaluate_answer("passive transport does not use atp", rubric, 1.0, emb, DummyConfig())
+    assert ok_res.proposed_mark == 1.0
+    assert "negation_mismatch" not in ok_res.flags
+
+    bad_res = evaluate_answer("active transport requires atp", rubric, 1.0, emb, DummyConfig())
+    assert bad_res.proposed_mark == 0.0
+    assert bad_res.point_matches[0].flag_reason == "negation_mismatch"
+    assert "negation_mismatch" in bad_res.flags
+
+
+def test_cached_embedding_dimension_mismatch_fallback(fake_embedder: ConceptFakeEmbedder) -> None:
+    """Stale cached embedding_blob of different dimensionality falls back cleanly to live embedder."""
+    stale_rubric = [
+        RubricItem(
+            point_id=1,
+            text="Movement of water or solvent",
+            marks=1.0,
+            embedding=np.array([0.5, 0.5, 0.5], dtype=np.float32),  # 3-d vs fake_embedder 8-d
+        )
+    ]
+    res = evaluate_answer("water moves", stale_rubric, 1.0, fake_embedder, DummyConfig())
+    assert res.proposed_mark == 1.0

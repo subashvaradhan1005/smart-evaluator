@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 from fastapi import Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session as DBSession
 
 from app.db import get_db
@@ -43,9 +43,10 @@ def ensure_utc(dt: datetime) -> datetime:
 
 
 def create_session_token(db: DBSession, teacher_id: int, ttl_days: int = 30) -> tuple[str, SessionModel]:
-    """Create and persist a new opaque bearer session token (storing only its SHA-256 hash)."""
-    raw_token = secrets.token_urlsafe(32)
+    """Create and persist a new opaque bearer session token (evicting expired tokens)."""
     now = utcnow()
+    db.execute(delete(SessionModel).where(SessionModel.expires_at <= now))
+    raw_token = secrets.token_urlsafe(32)
     expires_at = now + timedelta(days=ttl_days)
     session_row = SessionModel(
         token_hash=hash_token(raw_token),

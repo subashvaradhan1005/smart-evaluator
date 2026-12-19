@@ -26,11 +26,13 @@ class _ExamsScreenState extends State<ExamsScreen> {
     });
   }
 
-  Future<void> _showCreateExamDialog() async {
-    final subjectCtrl = TextEditingController();
-    final titleCtrl = TextEditingController();
+  Future<void> _showExamDialog({Exam? existing}) async {
+    final subjectCtrl = TextEditingController(text: existing?.subject ?? '');
+    final titleCtrl = TextEditingController(text: existing?.title ?? '');
     final dateCtrl = TextEditingController(
-      text: DateFormat('yyyy-MM-dd').format(DateTime.now()),
+      text: existing?.examDate.isNotEmpty == true
+          ? existing!.examDate
+          : DateFormat('yyyy-MM-dd').format(DateTime.now()),
     );
     final formKey = GlobalKey<FormState>();
     bool saving = false;
@@ -40,7 +42,7 @@ class _ExamsScreenState extends State<ExamsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
-          title: const Text('Create New Exam'),
+          title: Text(existing == null ? 'Create New Exam' : 'Edit Exam'),
           content: Form(
             key: formKey,
             child: SingleChildScrollView(
@@ -114,11 +116,21 @@ class _ExamsScreenState extends State<ExamsScreen> {
                         error = null;
                       });
                       try {
-                        await context.read<AppState>().createExam(
-                              subject: subjectCtrl.text,
-                              title: titleCtrl.text,
-                              examDate: dateCtrl.text,
-                            );
+                        final app = context.read<AppState>();
+                        if (existing == null) {
+                          await app.createExam(
+                            subject: subjectCtrl.text,
+                            title: titleCtrl.text,
+                            examDate: dateCtrl.text,
+                          );
+                        } else {
+                          await app.updateExam(
+                            examId: existing.examId,
+                            subject: subjectCtrl.text,
+                            title: titleCtrl.text,
+                            examDate: dateCtrl.text,
+                          );
+                        }
                         if (ctx.mounted) Navigator.of(ctx).pop();
                       } on ApiException catch (e) {
                         if (!ctx.mounted) return;
@@ -134,7 +146,7 @@ class _ExamsScreenState extends State<ExamsScreen> {
                       width: 18,
                       child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                     )
-                  : const Text('Create'),
+                  : Text(existing == null ? 'Create' : 'Save'),
             ),
           ],
         ),
@@ -284,7 +296,7 @@ class _ExamsScreenState extends State<ExamsScreen> {
                                 subtitle:
                                     'Create an exam to add questions, rubrics, students, and start marking.',
                                 actionLabel: 'Create Exam',
-                                onAction: _showCreateExamDialog,
+                                onAction: _showExamDialog,
                               ),
                             ),
                           ],
@@ -353,6 +365,15 @@ class _ExamsScreenState extends State<ExamsScreen> {
                                         ),
                                       ),
                                       IconButton(
+                                        tooltip: 'Edit exam',
+                                        icon: const Icon(
+                                          Icons.edit_outlined,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                        onPressed: () =>
+                                            _showExamDialog(existing: exam),
+                                      ),
+                                      IconButton(
                                         tooltip: 'Delete exam',
                                         icon: const Icon(
                                           Icons.delete_outline,
@@ -410,7 +431,7 @@ class _ExamsScreenState extends State<ExamsScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showCreateExamDialog,
+        onPressed: _showExamDialog,
         icon: const Icon(Icons.add),
         label: const Text('New Exam'),
       ),

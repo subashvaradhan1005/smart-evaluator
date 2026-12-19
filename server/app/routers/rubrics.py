@@ -1,4 +1,4 @@
-"""Rubric point and distractor CRUD routes with cached MiniLM embeddings."""
+"""Rubric point, distractor CRUD, and dry-run sandbox routes with cached MiniLM embeddings."""
 
 from __future__ import annotations
 
@@ -10,9 +10,12 @@ from sqlalchemy.orm import Session as DBSession
 
 from app.config import Settings
 from app.db import get_db
-from app.models import Exam, Question, RubricPoint, Teacher
+from app.models import Answer, Exam, Question, RubricPoint, Teacher
 from app.routers.exams import build_question_out
 from app.schemas import (
+    PointMatchOut,
+    RubricDryRunOut,
+    RubricDryRunRequest,
     RubricListOut,
     RubricPointCreate,
     RubricPointMutationOut,
@@ -20,7 +23,13 @@ from app.schemas import (
     RubricPointUpdate,
 )
 from app.security import get_current_teacher
-from app.services.evaluator import Embedder, RubricItem, deserialize_vector, serialize_vector
+from app.services.evaluator import (
+    Embedder,
+    RubricItem,
+    deserialize_vector,
+    evaluate_answer,
+    serialize_vector,
+)
 
 router = APIRouter(tags=["rubrics"])
 
@@ -119,6 +128,32 @@ def _compute_embedding_blob(request: Request, text: str) -> bytes | None:
     return serialize_vector(vecs[0])
 
 
+def _refresh_pending_answers(db: DBSession, question_id: int, request: Request) -> None:
+    """Re-evaluate pending_review answers on a question when its rubric changes."""
+    embedder: Embedder | None = getattr(request.app.state, "embedder", None)
+    app_settings: Settings = request.app.state.settings
+    if embedder is None or (not embedder.is_loaded and app_settings.skip_model_load):
+        return
+
+    pending = db.execute(
+        select(Answer).where(
+            Answer.question_id == question_id,
+            Answer.status == "pending_review",
+        )
+    ).scalars().all()
+    if not pending:
+        return
+
+    if not embedder.is_loaded:
+        embedder.load()
+
+    from app.routers.answers import run_answer_reevaluation
+
+    for ans in pending:
+        run_answer_reevaluation(db, ans, embedder, app_settings)
+    db.commit()
+
+
 def _validate_parent_point(
     db: DBSession,
     question_id: int,
@@ -200,6 +235,7 @@ def create_rubric_point(
     db.commit()
     db.refresh(point)
     db.refresh(question)
+    _refresh_pending_answers(db, question.question_id, request)
 
     non_distractor_sum, exceeds_max, warning = _compute_rubric_warning(question)
     return RubricPointMutationOut(
@@ -207,6 +243,68 @@ def create_rubric_point(
         non_distractor_sum=non_distractor_sum,
         exceeds_max=exceeds_max,
         warning=warning,
+    )
+
+
+@router.post("/questions/{question_id}/rubric/dry-run", response_model=RubricDryRunOut)
+def dry_run_rubric(
+    question_id: int,
+    payload: RubricDryRunRequest,
+    request: Request,
+    teacher: Teacher = Depends(get_current_teacher),
+    db: DBSession = Depends(get_db),
+) -> RubricDryRunOut:
+    """Evaluate sample student text against a question's live rubric without persisting an answer."""
+    question = _get_owned_question(db, question_id, teacher)
+    embedder: Embedder | None = getattr(request.app.state, "embedder", None)
+    if embedder is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Semantic embedder service is not configured",
+        )
+    if not embedder.is_loaded:
+        embedder.load()
+
+    app_settings: Settings = request.app.state.settings
+    points = list(question.rubric_points)
+    points_by_id = {p.point_id: p for p in points}
+    rubric_items = rubric_orm_to_items(points)
+
+    eval_result = evaluate_answer(
+        transcript=payload.transcript,
+        rubric_points=rubric_items,
+        max_marks=float(question.max_marks),
+        embedder=embedder,
+        config=app_settings,
+    )
+
+    matches_out: list[PointMatchOut] = []
+    for idx, pe in enumerate(eval_result.point_matches, start=1):
+        pt = points_by_id[pe.point_id]
+        dist_pt = points_by_id.get(pe.matched_distractor_id) if pe.matched_distractor_id else None
+        matches_out.append(
+            PointMatchOut(
+                match_id=idx,
+                point_id=pe.point_id,
+                point_text=pt.text,
+                point_max_marks=float(pt.marks),
+                matched_span=pe.matched_span,
+                similarity=pe.similarity,
+                awarded=pe.awarded,
+                matched_distractor_id=pe.matched_distractor_id,
+                matched_distractor_text=dist_pt.text if dist_pt else None,
+                is_flagged=pe.is_flagged,
+                flag_reason=pe.flag_reason,
+            )
+        )
+
+    return RubricDryRunOut(
+        question_id=question.question_id,
+        max_marks=float(question.max_marks),
+        proposed_mark=eval_result.proposed_mark,
+        raw_total=eval_result.raw_total,
+        flags=eval_result.flags,
+        point_matches=matches_out,
     )
 
 
@@ -248,6 +346,7 @@ def update_rubric_point(
     question = db.get(Question, point.question_id)
     assert question is not None
     db.refresh(question)
+    _refresh_pending_answers(db, question.question_id, request)
 
     non_distractor_sum, exceeds_max, warning = _compute_rubric_warning(question)
     return RubricPointMutationOut(
@@ -261,10 +360,13 @@ def update_rubric_point(
 @router.delete("/rubric/{point_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_rubric_point(
     point_id: int,
+    request: Request,
     teacher: Teacher = Depends(get_current_teacher),
     db: DBSession = Depends(get_db),
 ) -> Response:
     point = _get_owned_rubric_point(db, point_id, teacher)
+    q_id = point.question_id
     db.delete(point)
     db.commit()
+    _refresh_pending_answers(db, q_id, request)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

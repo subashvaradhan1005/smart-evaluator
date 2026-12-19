@@ -26,9 +26,10 @@ brew list openjdk@17 >/dev/null 2>&1 || brew install openjdk@17
 brew list --cask flutter >/dev/null 2>&1 || brew install --cask flutter
 brew list --cask android-commandlinetools >/dev/null 2>&1 || brew install --cask android-commandlinetools
 
-export JAVA_HOME="/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"
-export ANDROID_HOME="/opt/homebrew/share/android-commandlinetools"
-export PATH="/opt/homebrew/opt/openjdk@17/bin:/opt/homebrew/bin:${ANDROID_HOME}/platform-tools:${PATH}"
+BREW_PREFIX="$(brew --prefix)"
+export JAVA_HOME="${BREW_PREFIX}/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"
+export ANDROID_HOME="${BREW_PREFIX}/share/android-commandlinetools"
+export PATH="${BREW_PREFIX}/opt/openjdk@17/bin:${BREW_PREFIX}/bin:${ANDROID_HOME}/platform-tools:${PATH}"
 
 echo "[2/7] Accepting Android SDK licenses & installing SDK platforms/build-tools..."
 yes | sdkmanager --sdk_root="${ANDROID_HOME}" --licenses >/dev/null || true
@@ -44,7 +45,7 @@ sdkmanager --sdk_root="${ANDROID_HOME}" \
 echo "[3/7] Creating Python 3.11 virtual environment & installing backend/ML dependencies..."
 cd "${SERVER_DIR}"
 if [[ ! -d ".venv" ]]; then
-  /opt/homebrew/bin/python3.11 -m venv .venv
+  "${BREW_PREFIX}/bin/python3.11" -m venv .venv
 fi
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt

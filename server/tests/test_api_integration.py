@@ -469,3 +469,264 @@ def test_owner_isolation(client: TestClient) -> None:
     ).status_code == 404
     assert client.get(f"/api/v1/exams/{exam_id}/results", headers=headers_t2).status_code == 404
     assert client.get(f"/api/v1/exams/{exam_id}/export", headers=headers_t2).status_code == 404
+
+
+def test_duplicate_answer_upsert_prevents_double_counting_and_unlinks_old_image(
+    client: TestClient, test_settings: Settings
+) -> None:
+    _, headers = auth_headers(client)
+    exam_id, q_id, s1_id, _, _, _ = _setup_exam_with_osmosis(client, headers)
+    crisp_png = make_text_image_bytes(["water moves across membrane", "low to high concentration"])
+
+    first = client.post(
+        "/api/v1/answers",
+        headers=headers,
+        data={"question_id": str(q_id), "student_id": str(s1_id)},
+        files={"image": ("first.png", crisp_png, "image/png")},
+    )
+    assert first.status_code == 201
+    first_id = first.json()["answer_id"]
+    client.patch(f"/api/v1/answers/{first_id}", headers=headers, json={"accept": True})
+    assert test_settings.image_dir is not None
+    first_files = list(test_settings.image_dir.iterdir())
+    assert len(first_files) == 1
+
+    # Re-capturing the same (question_id, student_id) replaces the existing answer and unlinks the old photo
+    second = client.post(
+        "/api/v1/answers",
+        headers=headers,
+        data={"question_id": str(q_id), "student_id": str(s1_id)},
+        files={"image": ("second.png", crisp_png, "image/png")},
+    )
+    assert second.status_code == 201
+    assert second.json()["answer_id"] == first_id
+    assert second.json()["status"] == "pending_review"
+    assert second.json()["final_mark"] is None
+
+    second_files = list(test_settings.image_dir.iterdir())
+    assert len(second_files) == 1
+    assert second_files[0].name != first_files[0].name
+
+    client.patch(f"/api/v1/answers/{first_id}", headers=headers, json={"accept": True})
+    results = client.get(f"/api/v1/exams/{exam_id}/results", headers=headers).json()["results"]
+    s1_row = next(r for r in results if r["student_id"] == s1_id)
+    assert s1_row["total_confirmed_marks"] == 3.0
+    assert s1_row["answers_confirmed"] == 1
+
+
+def test_transcript_edit_resets_confirmed_status_and_reset_transcript_restores_raw(
+    client: TestClient,
+) -> None:
+    _, headers = auth_headers(client)
+    _, q_id, s1_id, _, _, _ = _setup_exam_with_osmosis(client, headers)
+    crisp_png = make_text_image_bytes(["water moves across membrane", "low to high concentration"])
+
+    ans = client.post(
+        "/api/v1/answers",
+        headers=headers,
+        data={"question_id": str(q_id), "student_id": str(s1_id)},
+        files={"image": ("a.png", crisp_png, "image/png")},
+    ).json()
+
+    # Confirm initial 3.0 mark
+    confirmed = client.patch(
+        f"/api/v1/answers/{ans['answer_id']}", headers=headers, json={"accept": True}
+    ).json()
+    assert confirmed["status"] == "confirmed"
+    assert confirmed["final_mark"] == 3.0
+
+    # Editing transcript alone resets status to pending_review and clears stale final_mark
+    edited = client.patch(
+        f"/api/v1/answers/{ans['answer_id']}",
+        headers=headers,
+        json={
+            "corrected_transcript": "water moves through a semi-permeable membrane from high to low solute concentration"
+        },
+    ).json()
+    assert edited["proposed_mark"] == 2.0
+    assert edited["status"] == "pending_review"
+    assert edited["final_mark"] is None
+
+    # Resetting transcript reverts to raw_transcript and restores 3.0 proposal
+    reset = client.patch(
+        f"/api/v1/answers/{ans['answer_id']}",
+        headers=headers,
+        json={"reset_transcript": True},
+    ).json()
+    assert reset["corrected_transcript"] is None
+    assert reset["proposed_mark"] == 3.0
+
+
+def test_patch_crud_and_cascade_image_cleanup(
+    client: TestClient, test_settings: Settings
+) -> None:
+    _, headers = auth_headers(client)
+    exam_id, q_id, s1_id, s2_id, _, _ = _setup_exam_with_osmosis(client, headers)
+    crisp_png = make_text_image_bytes(["water moves across membrane", "low to high concentration"])
+
+    # PATCH exam, question (lowering max_marks caps existing answers), and student
+    a1 = client.post(
+        "/api/v1/answers",
+        headers=headers,
+        data={"question_id": str(q_id), "student_id": str(s1_id)},
+        files={"image": ("s1.png", crisp_png, "image/png")},
+    ).json()
+    client.patch(f"/api/v1/answers/{a1['answer_id']}", headers=headers, json={"accept": True})
+
+    a2 = client.post(
+        "/api/v1/answers",
+        headers=headers,
+        data={"question_id": str(q_id), "student_id": str(s2_id)},
+        files={"image": ("s2.png", crisp_png, "image/png")},
+    ).json()
+
+    ex_patch = client.patch(
+        f"/api/v1/exams/{exam_id}",
+        headers=headers,
+        json={"title": "Midterm Biology", "subject": "Life Sciences"},
+    )
+    assert ex_patch.status_code == 200
+    assert ex_patch.json()["title"] == "Midterm Biology"
+
+    q_patch = client.patch(
+        f"/api/v1/questions/{q_id}",
+        headers=headers,
+        json={"text": "Explain osmosis clearly", "max_marks": 2.0},
+    )
+    assert q_patch.status_code == 200
+    assert q_patch.json()["max_marks"] == 2.0
+    assert client.get(f"/api/v1/answers/{a1['answer_id']}", headers=headers).json()["final_mark"] == 2.0
+
+    st_patch = client.patch(
+        f"/api/v1/students/{s1_id}",
+        headers=headers,
+        json={"name": "Ananya Rajesh", "roll_no": "17A"},
+    )
+    assert st_patch.status_code == 200
+    assert st_patch.json()["roll_no"] == "17A"
+
+    assert test_settings.image_dir is not None
+    assert len(list(test_settings.image_dir.iterdir())) == 2
+
+    # Deleting single answer unlinks its disk image
+    del_a2 = client.delete(f"/api/v1/answers/{a2['answer_id']}", headers=headers)
+    assert del_a2.status_code == 204
+    assert len(list(test_settings.image_dir.iterdir())) == 1
+
+    # Deleting exam unlinks all remaining disk images
+    del_ex = client.delete(f"/api/v1/exams/{exam_id}", headers=headers)
+    assert del_ex.status_code == 204
+    assert len(list(test_settings.image_dir.iterdir())) == 0
+
+
+def test_bulk_student_import_csv_and_dedup(client: TestClient) -> None:
+    _, headers = auth_headers(client)
+    exam_id = client.post(
+        "/api/v1/exams",
+        headers=headers,
+        json={"subject": "Chemistry", "title": "Quiz 2", "exam_date": "2026-12-22"},
+    ).json()["exam_id"]
+
+    csv_payload = "roll_no,name\n101, Aarav Sharma\n102, Diya Patel\n101, Duplicate Aarav\n103\tRohan Nair\n"
+    resp = client.post(
+        f"/api/v1/exams/{exam_id}/students/bulk",
+        headers=headers,
+        json={"csv_text": csv_payload},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["created_count"] == 3
+    assert body["skipped_count"] == 1
+    assert [s["roll_no"] for s in body["students"]] == ["101", "102", "103"]
+
+
+def test_rubric_dry_run_and_pending_answer_auto_refresh(client: TestClient) -> None:
+    _, headers = auth_headers(client)
+    _, q_id, s1_id, _, point_ids, _ = _setup_exam_with_osmosis(client, headers)
+
+    # Dry-run reverses solute direction -> 2.0/3.0 + distractor_matched without saving an Answer row
+    dry = client.post(
+        f"/api/v1/questions/{q_id}/rubric/dry-run",
+        headers=headers,
+        json={
+            "transcript": "Water moves across a semi-permeable membrane from high to low solute concentration"
+        },
+    )
+    assert dry.status_code == 200
+    dry_body = dry.json()
+    assert dry_body["proposed_mark"] == 2.0
+    assert "distractor_matched" in dry_body["flags"]
+    assert client.get("/api/v1/answers", headers=headers).json() == []
+
+    # Upload pending answer (currently 3.0), then delete 1 rubric concept -> pending answer auto-refreshes to 2.0!
+    crisp_png = make_text_image_bytes(["water moves across membrane", "low to high concentration"])
+    ans = client.post(
+        "/api/v1/answers",
+        headers=headers,
+        data={"question_id": str(q_id), "student_id": str(s1_id)},
+        files={"image": ("p.png", crisp_png, "image/png")},
+    ).json()
+    assert ans["proposed_mark"] == 3.0
+
+    client.delete(f"/api/v1/rubric/{point_ids[0]}", headers=headers)
+    refreshed = client.get(f"/api/v1/answers/{ans['answer_id']}", headers=headers).json()
+    assert refreshed["proposed_mark"] == 2.0
+
+
+def test_analytics_batch_confirm_and_detailed_matrix_csv(client: TestClient) -> None:
+    _, headers = auth_headers(client)
+    exam_id, q_id, s1_id, s2_id, _, _ = _setup_exam_with_osmosis(client, headers)
+    crisp_png = make_text_image_bytes(["water moves across membrane", "low to high concentration"])
+
+    # s1: clean 3.0 unflagged answer
+    client.post(
+        "/api/v1/answers",
+        headers=headers,
+        data={"question_id": str(q_id), "student_id": str(s1_id)},
+        files={"image": ("s1.png", crisp_png, "image/png")},
+    )
+    # s2: edited to trigger distractor_matched flag (must be skipped by batch-confirm!)
+    a2 = client.post(
+        "/api/v1/answers",
+        headers=headers,
+        data={"question_id": str(q_id), "student_id": str(s2_id)},
+        files={"image": ("s2.png", crisp_png, "image/png")},
+    ).json()
+    client.patch(
+        f"/api/v1/answers/{a2['answer_id']}",
+        headers=headers,
+        json={"corrected_transcript": "water moves across membrane from high to low solute concentration"},
+    )
+
+    bc = client.post(
+        f"/api/v1/exams/{exam_id}/batch-confirm",
+        headers=headers,
+        json={"min_ocr_confidence": 0.75},
+    )
+    assert bc.status_code == 200
+    assert bc.json()["confirmed_count"] == 1
+    assert bc.json()["skipped_count"] == 1
+
+    analytics = client.get(f"/api/v1/exams/{exam_id}/analytics", headers=headers)
+    assert analytics.status_code == 200
+    ab = analytics.json()
+    assert ab["confirmed_count"] == 1
+    assert ab["pending_count"] == 1
+    assert ab["mean_score"] == 3.0
+    assert len(ab["question_stats"]) == 1
+    assert len(ab["top_misconceptions"]) == 1
+    assert ab["top_misconceptions"][0]["kind"] == "distractor"
+
+    detailed_csv = client.get(f"/api/v1/exams/{exam_id}/export?format=detailed", headers=headers)
+    assert detailed_csv.status_code == 200
+    matrix_rows = list(csv.reader(io.StringIO(detailed_csv.text)))
+    assert matrix_rows[0] == [
+        "roll_no",
+        "name",
+        "Q1 (3m)",
+        "total_confirmed_marks",
+        "max_marks",
+        "answers_pending",
+    ]
+    assert matrix_rows[1] == ["17", "Ananya R", "3.00", "3.00", "3.00", "0"]
+    assert matrix_rows[2] == ["18", "Karthik S", "PENDING", "0.00", "3.00", "1"]

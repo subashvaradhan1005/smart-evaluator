@@ -51,6 +51,12 @@ class ExamCreate(BaseModel):
     exam_date: str = Field(..., min_length=1, max_length=32)
 
 
+class ExamUpdate(BaseModel):
+    subject: str | None = Field(default=None, min_length=1, max_length=120)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    exam_date: str | None = Field(default=None, min_length=1, max_length=32)
+
+
 class ExamOut(BaseModel):
     exam_id: int
     subject: str
@@ -69,6 +75,12 @@ class QuestionCreate(BaseModel):
     max_marks: float = Field(..., gt=0.0)
 
 
+class QuestionUpdate(BaseModel):
+    number: int | None = Field(default=None, ge=1)
+    text: str | None = Field(default=None, min_length=1)
+    max_marks: float | None = Field(default=None, gt=0.0)
+
+
 class QuestionOut(BaseModel):
     question_id: int
     exam_id: int
@@ -84,6 +96,22 @@ class QuestionOut(BaseModel):
 class StudentCreate(BaseModel):
     roll_no: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=200)
+
+
+class StudentUpdate(BaseModel):
+    roll_no: str | None = Field(default=None, min_length=1, max_length=64)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class BulkStudentImportRequest(BaseModel):
+    students: list[StudentCreate] = Field(default_factory=list)
+    csv_text: str | None = None
+
+
+class BulkStudentImportOut(BaseModel):
+    created_count: int
+    skipped_count: int
+    students: list[StudentOut] = Field(default_factory=list)
 
 
 class StudentOut(BaseModel):
@@ -143,6 +171,19 @@ class RubricListOut(BaseModel):
     non_distractor_sum: float
     exceeds_max: bool
     warning: str | None = None
+
+
+class RubricDryRunRequest(BaseModel):
+    transcript: str = Field(..., max_length=10000)
+
+
+class RubricDryRunOut(BaseModel):
+    question_id: int
+    max_marks: float
+    proposed_mark: float
+    raw_total: float
+    flags: list[str] = Field(default_factory=list)
+    point_matches: list[PointMatchOut] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -209,8 +250,18 @@ class AnswerDetail(BaseModel):
 
 class AnswerUpdateRequest(BaseModel):
     corrected_transcript: str | None = None
+    reset_transcript: bool | None = None
     final_mark: float | None = Field(default=None, ge=0.0)
     accept: bool | None = None
+
+
+class BatchConfirmRequest(BaseModel):
+    min_ocr_confidence: float = Field(default=0.70, ge=0.0, le=1.0)
+
+
+class BatchConfirmOut(BaseModel):
+    confirmed_count: int
+    skipped_count: int
 
 
 # ---------------------------------------------------------------------------
@@ -235,3 +286,47 @@ class ExamResultsOut(BaseModel):
     subject: str
     max_marks: float
     results: list[StudentResultOut]
+
+
+class ScoreBucketOut(BaseModel):
+    label: str
+    count: int
+
+
+class QuestionAnalyticsOut(BaseModel):
+    question_id: int
+    number: int
+    text: str
+    max_marks: float
+    graded_count: int
+    pending_count: int
+    average_mark: float
+    accuracy_ratio: float
+
+
+class MisconceptionAnalyticsOut(BaseModel):
+    question_number: int
+    label: str
+    kind: str
+    trigger_count: int
+
+
+class ExamAnalyticsOut(BaseModel):
+    exam_id: int
+    exam_title: str
+    subject: str
+    max_marks: float
+    student_count: int
+    graded_student_count: int
+    mean_score: float
+    median_score: float
+    highest_score: float
+    lowest_score: float
+    total_answers: int
+    confirmed_count: int
+    pending_count: int
+    overridden_count: int
+    mean_override_delta: float
+    score_buckets: list[ScoreBucketOut] = Field(default_factory=list)
+    question_stats: list[QuestionAnalyticsOut] = Field(default_factory=list)
+    top_misconceptions: list[MisconceptionAnalyticsOut] = Field(default_factory=list)

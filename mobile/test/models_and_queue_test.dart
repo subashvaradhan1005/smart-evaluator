@@ -161,6 +161,89 @@ void main() {
       expect(formatMarks(1.5), '1.5');
       expect(formatMarks(0.25), '0.25');
     });
+
+    test('parses ExamAnalytics, BulkStudentImportResult, and RubricDryRunResult', () {
+      final analytics = ExamAnalytics.fromJson({
+        'exam_id': 1,
+        'exam_title': 'Unit Test 1',
+        'subject': 'Biology',
+        'max_marks': 5.0,
+        'student_count': 3,
+        'graded_student_count': 2,
+        'mean_score': 4.0,
+        'median_score': 4.0,
+        'highest_score': 4.5,
+        'lowest_score': 3.5,
+        'total_answers': 4,
+        'confirmed_count': 3,
+        'pending_count': 1,
+        'overridden_count': 1,
+        'mean_override_delta': 0.25,
+        'score_buckets': [
+          {'label': '75–100%', 'count': 2},
+        ],
+        'question_stats': [
+          {
+            'question_id': 1,
+            'number': 1,
+            'text': 'Define osmosis',
+            'max_marks': 3.0,
+            'graded_count': 2,
+            'pending_count': 1,
+            'average_mark': 2.5,
+            'accuracy_ratio': 0.8333,
+          },
+        ],
+        'top_misconceptions': [
+          {
+            'question_number': 1,
+            'label': 'From high to low solute concentration',
+            'kind': 'distractor',
+            'trigger_count': 2,
+          },
+        ],
+      });
+      expect(analytics.meanScore, 4.0);
+      expect(analytics.scoreBuckets.single.count, 2);
+      expect(analytics.questionStats.single.averageMark, 2.5);
+      expect(analytics.topMisconceptions.single.triggerCount, 2);
+
+      final bulk = BulkStudentImportResult.fromJson({
+        'created_count': 2,
+        'skipped_count': 1,
+        'students': [
+          {'student_id': 1, 'exam_id': 1, 'roll_no': '101', 'name': 'Aarav'},
+          {'student_id': 2, 'exam_id': 1, 'roll_no': '102', 'name': 'Diya'},
+        ],
+      });
+      expect(bulk.createdCount, 2);
+      expect(bulk.skippedCount, 1);
+      expect(bulk.students.length, 2);
+
+      final dry = RubricDryRunResult.fromJson({
+        'question_id': 1,
+        'max_marks': 3.0,
+        'proposed_mark': 2.0,
+        'raw_total': 2.0,
+        'flags': ['negation_mismatch'],
+        'point_matches': [
+          {
+            'match_id': 1,
+            'point_id': 1,
+            'point_text': 'Movement of water',
+            'point_max_marks': 1.0,
+            'matched_span': 'water does not move',
+            'similarity': 0.71,
+            'awarded': 0.0,
+            'is_flagged': true,
+            'flag_reason': 'negation_mismatch',
+          },
+        ],
+      });
+      expect(dry.proposedMark, 2.0);
+      expect(dry.pointMatches.single.isNegationTriggered, isTrue);
+      expect(flagLabel('negation_mismatch'), 'Negation mismatch');
+    });
   });
 
   group('ApiClient error distinction', () {

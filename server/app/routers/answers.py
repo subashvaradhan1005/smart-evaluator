@@ -1,12 +1,14 @@
-"""Answer capture, OCR + evaluation pipeline, evidence, review, and override routes."""
+"""Answer capture, threadpool OCR + evaluation pipeline, evidence, review, and override routes."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import json
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DBSession
@@ -17,17 +19,39 @@ from app.models import Answer, Exam, PointMatch, Question, Student, Teacher, utc
 from app.routers.rubrics import rubric_orm_to_items
 from app.schemas import AnswerDetail, AnswerSummary, AnswerUpdateRequest, PointMatchOut
 from app.security import ensure_utc, get_current_teacher, get_current_teacher_for_image
-from app.services.evaluator import Embedder, evaluate_answer
+from app.services.evaluator import Embedder, EvaluationResult, RubricItem, evaluate_answer
 from app.services.ocr import OCRService
-from app.services.preprocessing import preprocess_answer_image
+from app.services.preprocessing import PreprocessResult, preprocess_answer_image
 
 router = APIRouter(prefix="/answers", tags=["answers"])
 
 _ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
-_EVAL_FLAGS = {"blank_answer", "near_threshold", "over_max_capped", "distractor_matched"}
+_EVAL_FLAGS = {
+    "blank_answer",
+    "near_threshold",
+    "over_max_capped",
+    "distractor_matched",
+    "negation_mismatch",
+}
 
 
-def _parse_flags(flags_json: str | None) -> list[str]:
+def unlink_stored_images(image_dir: Path | None, filenames: Iterable[str]) -> None:
+    """Safely delete stored answer image files inside `image_dir`."""
+    if image_dir is None:
+        return
+    base_dir = image_dir.resolve()
+    for name in filenames:
+        if not name:
+            continue
+        try:
+            candidate = (base_dir / name).resolve()
+            if candidate.is_relative_to(base_dir) and candidate.is_file():
+                candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def parse_answer_flags(flags_json: str | None) -> list[str]:
     if not flags_json:
         return []
     try:
@@ -62,7 +86,7 @@ def _build_answer_summary(answer: Answer) -> AnswerSummary:
         image_url=f"/api/v1/answers/{answer.answer_id}/image",
         ocr_confidence=float(answer.ocr_confidence),
         line_count=int(answer.line_count),
-        flags=_parse_flags(answer.flags_json),
+        flags=parse_answer_flags(answer.flags_json),
         proposed_mark=float(answer.proposed_mark),
         final_mark=float(answer.final_mark) if answer.final_mark is not None else None,
         status=answer.status,
@@ -101,7 +125,7 @@ def _build_answer_detail(answer: Answer) -> AnswerDetail:
         corrected_transcript=answer.corrected_transcript,
         ocr_confidence=float(answer.ocr_confidence),
         line_count=int(answer.line_count),
-        flags=_parse_flags(answer.flags_json),
+        flags=parse_answer_flags(answer.flags_json),
         proposed_mark=float(answer.proposed_mark),
         final_mark=float(answer.final_mark) if answer.final_mark is not None else None,
         status=answer.status,
@@ -147,7 +171,9 @@ def _get_ready_ocr(request: Request) -> OCRService:
     return ocr_service
 
 
-def _run_reevaluation(db: DBSession, answer: Answer, embedder: Embedder, app_settings: Settings) -> None:
+def run_answer_reevaluation(
+    db: DBSession, answer: Answer, embedder: Embedder, app_settings: Settings
+) -> None:
     transcript = (
         answer.corrected_transcript
         if answer.corrected_transcript is not None
@@ -162,7 +188,7 @@ def _run_reevaluation(db: DBSession, answer: Answer, embedder: Embedder, app_set
         config=app_settings,
     )
 
-    existing_non_eval_flags = [f for f in _parse_flags(answer.flags_json) if f not in _EVAL_FLAGS]
+    existing_non_eval_flags = [f for f in parse_answer_flags(answer.flags_json) if f not in _EVAL_FLAGS]
     answer.flags_json = json.dumps(_merge_flags(existing_non_eval_flags, eval_result.flags))
     answer.proposed_mark = eval_result.proposed_mark
 
@@ -199,6 +225,55 @@ def _safe_extension(upload: UploadFile) -> str:
         status_code=status.HTTP_400_BAD_REQUEST,
         detail="Unsupported image format. Allowed: PNG, JPG, JPEG, WEBP.",
     )
+
+
+def _execute_ml_pipeline(
+    raw_bytes: bytes,
+    ext: str,
+    rubric_items: list[RubricItem],
+    max_marks: float,
+    app_settings: Settings,
+    ocr_service: OCRService | None,
+    embedder: Embedder,
+) -> tuple[PreprocessResult, str | None, str, float, list[str], EvaluationResult | None]:
+    """Run CPU/GPU-heavy OpenCV + TrOCR + MiniLM work inside a worker thread."""
+    prep = preprocess_answer_image(raw_bytes, app_settings)
+    if prep.is_blurred:
+        return prep, None, "", 0.0, list(prep.flags), None
+
+    assert app_settings.image_dir is not None
+    app_settings.image_dir.mkdir(parents=True, exist_ok=True)
+    stored_filename = f"{uuid.uuid4().hex}{ext}"
+    stored_path = app_settings.image_dir / stored_filename
+    stored_path.write_bytes(raw_bytes)
+
+    flags = list(prep.flags)
+    if prep.is_blank:
+        raw_transcript = ""
+        ocr_confidence = 0.0
+    else:
+        assert ocr_service is not None
+        if not ocr_service.is_loaded:
+            ocr_service.load()
+        ocr_result = ocr_service.transcribe_lines(prep.lines)
+        raw_transcript = ocr_result.text
+        ocr_confidence = round(float(ocr_result.confidence), 4)
+        if not raw_transcript.strip():
+            flags = _merge_flags(flags, ["blank_answer"])
+        elif ocr_confidence < app_settings.ocr_conf_min:
+            flags = _merge_flags(flags, ["low_ocr_confidence"])
+
+    if not embedder.is_loaded:
+        embedder.load()
+    eval_result = evaluate_answer(
+        transcript=raw_transcript,
+        rubric_points=rubric_items,
+        max_marks=max_marks,
+        embedder=embedder,
+        config=app_settings,
+    )
+    all_flags = _merge_flags(flags, eval_result.flags)
+    return prep, stored_filename, raw_transcript, ocr_confidence, all_flags, eval_result
 
 
 @router.post("", response_model=AnswerDetail, status_code=status.HTTP_201_CREATED)
@@ -244,8 +319,35 @@ async def upload_and_evaluate_answer(
             detail="Uploaded image exceeds maximum allowed size",
         )
 
+    ocr_service: OCRService | None = getattr(request.app.state, "ocr_service", None)
+    if ocr_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="OCR service is not configured",
+        )
+    embedder: Embedder | None = getattr(request.app.state, "embedder", None)
+    if embedder is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Semantic embedder service is not configured",
+        )
+
+    rubric_items = rubric_orm_to_items(list(question.rubric_points))
+    max_marks = float(question.max_marks)
+
     try:
-        prep = preprocess_answer_image(raw_bytes, app_settings)
+        prep, stored_filename, raw_transcript, ocr_confidence, all_flags, eval_result = (
+            await run_in_threadpool(
+                _execute_ml_pipeline,
+                raw_bytes,
+                ext,
+                rubric_items,
+                max_marks,
+                app_settings,
+                ocr_service,
+                embedder,
+            )
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -254,7 +356,7 @@ async def upload_and_evaluate_answer(
 
     if prep.is_blurred:
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={
                 "code": "blur_rejected",
                 "detail": "Image is too blurry. Please retake the photo in steady focus and good lighting.",
@@ -262,50 +364,50 @@ async def upload_and_evaluate_answer(
             },
         )
 
-    assert app_settings.image_dir is not None
-    app_settings.image_dir.mkdir(parents=True, exist_ok=True)
-    stored_filename = f"{uuid.uuid4().hex}{ext}"
-    stored_path = app_settings.image_dir / stored_filename
-    stored_path.write_bytes(raw_bytes)
+    assert stored_filename is not None
+    assert eval_result is not None
 
-    flags = list(prep.flags)
-    if prep.is_blank:
-        raw_transcript = ""
-        ocr_confidence = 0.0
+    # Upsert existing (question_id, student_id) answer so re-captures never double-count totals.
+    existing = db.execute(
+        select(Answer).where(
+            Answer.question_id == question.question_id,
+            Answer.student_id == student.student_id,
+        )
+    ).scalar_one_or_none()
+
+    old_image_to_unlink: str | None = None
+    if existing is not None:
+        old_image_to_unlink = existing.image_path
+        answer = existing
+        answer.image_path = stored_filename
+        answer.raw_transcript = raw_transcript
+        answer.corrected_transcript = None
+        answer.ocr_confidence = ocr_confidence
+        answer.line_count = prep.line_count
+        answer.flags_json = json.dumps(all_flags)
+        answer.proposed_mark = eval_result.proposed_mark
+        answer.final_mark = None
+        answer.status = "pending_review"
+        answer.created_at = utcnow()
+        answer.confirmed_at = None
+        answer.point_matches.clear()
+        db.flush()
     else:
-        ocr_service = _get_ready_ocr(request)
-        ocr_result = ocr_service.transcribe_lines(prep.lines)
-        raw_transcript = ocr_result.text
-        ocr_confidence = round(float(ocr_result.confidence), 4)
-        if not raw_transcript.strip():
-            flags = _merge_flags(flags, ["blank_answer"])
-        elif ocr_confidence < app_settings.ocr_conf_min:
-            flags = _merge_flags(flags, ["low_ocr_confidence"])
+        answer = Answer(
+            question_id=question.question_id,
+            student_id=student.student_id,
+            image_path=stored_filename,
+            raw_transcript=raw_transcript,
+            corrected_transcript=None,
+            ocr_confidence=ocr_confidence,
+            line_count=prep.line_count,
+            flags_json=json.dumps(all_flags),
+            proposed_mark=eval_result.proposed_mark,
+            final_mark=None,
+            status="pending_review",
+        )
+        db.add(answer)
 
-    embedder = _get_ready_embedder(request)
-    rubric_items = rubric_orm_to_items(list(question.rubric_points))
-    eval_result = evaluate_answer(
-        transcript=raw_transcript,
-        rubric_points=rubric_items,
-        max_marks=float(question.max_marks),
-        embedder=embedder,
-        config=app_settings,
-    )
-    all_flags = _merge_flags(flags, eval_result.flags)
-
-    answer = Answer(
-        question_id=question.question_id,
-        student_id=student.student_id,
-        image_path=stored_filename,
-        raw_transcript=raw_transcript,
-        corrected_transcript=None,
-        ocr_confidence=ocr_confidence,
-        line_count=prep.line_count,
-        flags_json=json.dumps(all_flags),
-        proposed_mark=eval_result.proposed_mark,
-        final_mark=None,
-        status="pending_review",
-    )
     for pe in eval_result.point_matches:
         answer.point_matches.append(
             PointMatch(
@@ -319,9 +421,10 @@ async def upload_and_evaluate_answer(
             )
         )
 
-    db.add(answer)
     db.commit()
     db.refresh(answer)
+    if old_image_to_unlink and old_image_to_unlink != stored_filename:
+        unlink_stored_images(app_settings.image_dir, [old_image_to_unlink])
     return _build_answer_detail(answer)
 
 
@@ -396,16 +499,23 @@ def update_answer(
     answer = _get_owned_answer(db, answer_id, teacher)
     app_settings: Settings = request.app.state.settings
 
-    if payload.corrected_transcript is not None:
+    transcript_changed = False
+    if payload.reset_transcript is True:
+        answer.corrected_transcript = None
+        transcript_changed = True
+    elif payload.corrected_transcript is not None:
         answer.corrected_transcript = payload.corrected_transcript
+        transcript_changed = True
+
+    if transcript_changed:
         embedder = _get_ready_embedder(request)
-        _run_reevaluation(db, answer, embedder, app_settings)
+        run_answer_reevaluation(db, answer, embedder, app_settings)
 
     if payload.final_mark is not None:
         max_marks = float(answer.question.max_marks)
         if payload.final_mark > max_marks:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"final_mark ({payload.final_mark}) cannot exceed question max_marks ({max_marks})",
             )
         answer.final_mark = round(float(payload.final_mark), 2)
@@ -415,6 +525,11 @@ def update_answer(
         answer.final_mark = answer.proposed_mark
         answer.status = "confirmed"
         answer.confirmed_at = utcnow()
+    elif transcript_changed:
+        # Ensure re-evaluated transcript never hides behind a previously confirmed/overridden mark.
+        answer.final_mark = None
+        answer.status = "pending_review"
+        answer.confirmed_at = None
 
     db.commit()
     db.refresh(answer)
@@ -432,7 +547,29 @@ def reevaluate_answer(
     app_settings: Settings = request.app.state.settings
     embedder = _get_ready_embedder(request)
 
-    _run_reevaluation(db, answer, embedder, app_settings)
+    prev_proposed = float(answer.proposed_mark)
+    run_answer_reevaluation(db, answer, embedder, app_settings)
+    if answer.status == "confirmed" and float(answer.proposed_mark) != prev_proposed:
+        answer.final_mark = None
+        answer.status = "pending_review"
+        answer.confirmed_at = None
+
     db.commit()
     db.refresh(answer)
     return _build_answer_detail(answer)
+
+
+@router.delete("/{answer_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_answer(
+    answer_id: int,
+    request: Request,
+    teacher: Teacher = Depends(get_current_teacher),
+    db: DBSession = Depends(get_db),
+) -> Response:
+    answer = _get_owned_answer(db, answer_id, teacher)
+    app_settings: Settings = request.app.state.settings
+    img_name = answer.image_path
+    db.delete(answer)
+    db.commit()
+    unlink_stored_images(app_settings.image_dir, [img_name])
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

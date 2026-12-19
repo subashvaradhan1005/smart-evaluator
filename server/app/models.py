@@ -153,6 +153,7 @@ class Student(Base):
 
 class Answer(Base):
     __tablename__ = "answers"
+    __table_args__ = (UniqueConstraint("question_id", "student_id", name="uq_answer_question_student"),)
 
     answer_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     question_id: Mapped[int] = mapped_column(

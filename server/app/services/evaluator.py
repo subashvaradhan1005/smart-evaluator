@@ -1,8 +1,9 @@
-"""Pure, device-independent semantic evaluation engine (Phase-I + ADR-004 fixes)."""
+"""Pure, device-independent semantic evaluation engine (Phase-I + ADR-004 + Polarity Guard)."""
 
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -11,12 +12,18 @@ import numpy as np
 from app.services.ocr import select_torch_device
 
 _SENTENCE_SPLIT_RE = re.compile(r"[.!?\n;]+")
-_CONJUNCTION_SPLIT_RE = re.compile(r"\b(?:and|but|which|because)\b", flags=re.IGNORECASE)
+_CONJUNCTION_SPLIT_RE = re.compile(r"\b(?:and|but|which|because|whereas|while)\b", flags=re.IGNORECASE)
 _PREPOSITION_SPLIT_RE = re.compile(
-    r"(?=\b(?:through|across|accross|from|via|into|during|while|when|where)\b)",
+    r"(?=\b(?:through|across|accross|from|via|into|during|when|where)\b)",
     flags=re.IGNORECASE,
 )
 _ALNUM_RE = re.compile(r"[A-Za-z0-9]")
+_NEGATION_RE = re.compile(
+    r"\b(?:not|never|no|neither|nor|without|none|cannot|can't|dont|don't|doesnt|doesn't|"
+    r"didnt|didn't|isnt|isn't|arent|aren't|wasnt|wasn't|werent|weren't|wont|won't|"
+    r"shouldnt|shouldn't|wouldnt|wouldn't|couldnt|couldn't)\b",
+    flags=re.IGNORECASE,
+)
 
 
 class EvaluatorConfig(Protocol):
@@ -59,7 +66,7 @@ def _l2_normalize_rows(matrix: np.ndarray) -> np.ndarray:
 
 
 class MiniLMEmbedder:
-    """Sentence-Transformers wrapper for all-MiniLM-L6-v2 with L2-normalized outputs."""
+    """Thread-safe Sentence-Transformers wrapper for all-MiniLM-L6-v2 with L2-normalized outputs."""
 
     def __init__(
         self,
@@ -69,6 +76,7 @@ class MiniLMEmbedder:
         self._model_name = model_name
         self._device = device or select_torch_device()
         self._model = None
+        self._lock = threading.Lock()
 
     @property
     def model_name(self) -> str:
@@ -85,22 +93,26 @@ class MiniLMEmbedder:
     def load(self) -> None:
         if self.is_loaded:
             return
-        from sentence_transformers import SentenceTransformer
+        with self._lock:
+            if self.is_loaded:
+                return
+            from sentence_transformers import SentenceTransformer
 
-        self._model = SentenceTransformer(self._model_name, device=self._device)
+            self._model = SentenceTransformer(self._model_name, device=self._device)
 
     def encode(self, texts: list[str]) -> np.ndarray:
         if not texts:
             return np.zeros((0, 0), dtype=np.float32)
         if not self.is_loaded:
             self.load()
-        assert self._model is not None
-        vectors = self._model.encode(
-            texts,
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-            show_progress_bar=False,
-        )
+        with self._lock:
+            assert self._model is not None
+            vectors = self._model.encode(
+                texts,
+                normalize_embeddings=True,
+                convert_to_numpy=True,
+                show_progress_bar=False,
+            )
         return _l2_normalize_rows(vectors)
 
 
@@ -135,12 +147,17 @@ class EvaluationResult:
     point_matches: list[PointEvaluation] = field(default_factory=list)
 
 
+def has_negation(text: str) -> bool:
+    """Return True if a clause contains an explicit negation token."""
+    return bool(_NEGATION_RE.search(text))
+
+
 def split_into_spans(transcript: str, max_spans: int = 64) -> list[str]:
     """Split a student transcript on sentence, conjunction, and leading preposition boundaries.
 
     Preserves directional/negation phrases intact (e.g., "from high to low solute
-    concentration") while isolating each concept clause cleanly for MiniLM matching,
-    and always appends the full transcript T.
+    concentration", "does not move") while isolating each concept clause cleanly
+    for MiniLM matching, and always appends the full transcript T.
     """
     normalized_full = " ".join(transcript.split()).strip()
     if not normalized_full or not _ALNUM_RE.search(normalized_full):
@@ -248,9 +265,23 @@ def evaluate_answer(
         )
 
     span_vecs = _l2_normalize_rows(embedder.encode(spans))
+    embed_dim = span_vecs.shape[1]
 
-    # Resolve embeddings using cache where present; batch-encode any missing ones.
-    missing_items = [item for item in rubric_points if item.embedding is None]
+    # Multi-sentence check so full-transcript fallback doesn't bleed negation across separate sentences.
+    non_empty_sentences = [
+        s.strip()
+        for s in _SENTENCE_SPLIT_RE.split(transcript)
+        if len(s.strip()) >= 2 and _ALNUM_RE.search(s)
+    ]
+    normalized_full = " ".join(transcript.split()).strip()
+    is_multi_sentence = len(non_empty_sentences) > 1
+
+    # Resolve embeddings using cache where present & dimension-compatible; batch-encode any missing ones.
+    missing_items = [
+        item
+        for item in rubric_points
+        if item.embedding is None or item.embedding.reshape(-1).shape[0] != embed_dim
+    ]
     missing_map: dict[int, np.ndarray] = {}
     if missing_items:
         encoded = _l2_normalize_rows(embedder.encode([item.text for item in missing_items]))
@@ -258,7 +289,7 @@ def evaluate_answer(
             missing_map[item.point_id] = encoded[idx]
 
     def _vec_for(item: RubricItem) -> np.ndarray:
-        if item.embedding is not None:
+        if item.embedding is not None and item.embedding.reshape(-1).shape[0] == embed_dim:
             return _l2_normalize_rows(item.embedding)[0]
         return missing_map[item.point_id]
 
@@ -268,11 +299,38 @@ def evaluate_answer(
     for point in core_points:
         p_vec = _vec_for(point)
         raw_sims = span_vecs @ p_vec
-        best_idx = int(np.argmax(raw_sims))
-        best_raw_sim = float(raw_sims[best_idx])
-        best_span = spans[best_idx]
+        point_neg = has_negation(point.text)
 
-        # Check associated distractors BEFORE applying any keyword boost (ADR-004).
+        # Partition spans into polarity-aligned vs polarity-contradicting (negated) candidates.
+        affirm_indices: list[int] = []
+        contra_indices: list[int] = []
+        for idx, sp in enumerate(spans):
+            if is_multi_sentence and sp == normalized_full:
+                # Skip concatenated multi-sentence text during polarity partitioning
+                # so individual clauses compete cleanly without cross-sentence bleed.
+                continue
+            sp_neg = has_negation(sp)
+            if sp_neg != point_neg:
+                contra_indices.append(idx)
+            else:
+                affirm_indices.append(idx)
+
+        best_affirm_idx = (
+            max(affirm_indices, key=lambda i: float(raw_sims[i])) if affirm_indices else -1
+        )
+        best_affirm_sim = float(raw_sims[best_affirm_idx]) if best_affirm_idx >= 0 else float("-inf")
+        best_affirm_span = spans[best_affirm_idx] if best_affirm_idx >= 0 else ""
+
+        best_contra_idx = (
+            max(contra_indices, key=lambda i: float(raw_sims[i])) if contra_indices else -1
+        )
+        best_contra_sim = float(raw_sims[best_contra_idx]) if best_contra_idx >= 0 else float("-inf")
+        best_contra_span = spans[best_contra_idx] if best_contra_idx >= 0 else ""
+
+        best_overall_idx = int(np.argmax(raw_sims))
+        best_raw_sim = float(raw_sims[best_overall_idx])
+
+        # 1. Check associated distractors BEFORE applying any keyword boost (ADR-004).
         associated = [
             d for d in distractors if d.parent_point_id == point.point_id or d.parent_point_id is None
         ]
@@ -309,10 +367,30 @@ def evaluate_answer(
             )
             continue
 
-        clamped_raw_sim = float(np.clip(best_raw_sim, 0.0, 1.0))
+        # 2. Check explicit polarity/negation contradiction (e.g., "Water does NOT move").
+        if best_contra_sim > best_affirm_sim and best_contra_sim >= config.sim_half:
+            clamped_c_sim = float(np.clip(best_contra_sim, 0.0, 1.0))
+            _add_unique(answer_flags, "negation_mismatch")
+            evaluations.append(
+                PointEvaluation(
+                    point_id=point.point_id,
+                    matched_span=best_contra_span,
+                    similarity=round(clamped_c_sim, 4),
+                    awarded=0.0,
+                    matched_distractor_id=None,
+                    is_flagged=True,
+                    flag_reason="negation_mismatch",
+                )
+            )
+            continue
+
+        chosen_raw_sim = best_affirm_sim if best_affirm_idx >= 0 else best_raw_sim
+        chosen_span = best_affirm_span if best_affirm_idx >= 0 else spans[best_overall_idx]
+
+        clamped_raw_sim = float(np.clip(chosen_raw_sim, 0.0, 1.0))
         # Keyword hint only nudges an existing semantic match (never creates one alone).
         boost = 0.0
-        if clamped_raw_sim > 0.0 and _has_keyword_match(best_span, point.keywords):
+        if clamped_raw_sim > 0.0 and _has_keyword_match(chosen_span, point.keywords):
             boost = config.keyword_boost
         effective_sim = float(np.clip(clamped_raw_sim + boost, 0.0, 1.0))
 
@@ -333,7 +411,7 @@ def evaluate_answer(
         evaluations.append(
             PointEvaluation(
                 point_id=point.point_id,
-                matched_span=best_span,
+                matched_span=chosen_span,
                 similarity=round(effective_sim, 4),
                 awarded=awarded,
                 matched_distractor_id=None,

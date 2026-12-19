@@ -18,12 +18,16 @@ class CaptureScreen extends StatefulWidget {
     super.key,
     required this.exam,
     this.embedded = false,
+    this.initialStudentId,
     this.initialQuestionId,
+    this.workspaceVersion = 0,
   });
 
   final Exam exam;
   final bool embedded;
+  final int? initialStudentId;
   final int? initialQuestionId;
+  final int workspaceVersion;
 
   @override
   State<CaptureScreen> createState() => _CaptureScreenState();
@@ -34,17 +38,21 @@ class _CaptureScreenState extends State<CaptureScreen> {
 
   List<Student> _students = const [];
   List<Question> _questions = const [];
+  Map<(int, int), AnswerSummary> _existingAnswers = const {};
   int? _selectedStudentId;
   int? _selectedQuestionId;
   String? _imagePath;
+  final Set<String> _tempPaths = {};
 
   bool _loadingMeta = true;
   bool _submitting = false;
   bool _usingCache = false;
+  bool _autoAdvanceStudent = true;
 
   @override
   void initState() {
     super.initState();
+    _selectedStudentId = widget.initialStudentId;
     _selectedQuestionId = widget.initialQuestionId;
     _loadMetadata();
   }
@@ -52,20 +60,47 @@ class _CaptureScreenState extends State<CaptureScreen> {
   @override
   void didUpdateWidget(covariant CaptureScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    bool shouldReload = widget.workspaceVersion != oldWidget.workspaceVersion;
     if (widget.initialQuestionId != null &&
         widget.initialQuestionId != oldWidget.initialQuestionId) {
-      setState(() {
-        _selectedQuestionId = widget.initialQuestionId;
-      });
+      _selectedQuestionId = widget.initialQuestionId;
+      shouldReload = true;
+    }
+    if (widget.initialStudentId != null &&
+        widget.initialStudentId != oldWidget.initialStudentId) {
+      _selectedStudentId = widget.initialStudentId;
+      shouldReload = true;
+    }
+    if (shouldReload) {
+      _loadMetadata(silent: _students.isNotEmpty || _questions.isNotEmpty);
     }
   }
 
-  Future<void> _loadMetadata() async {
+  @override
+  void dispose() {
+    _cleanupTempFiles();
+    super.dispose();
+  }
+
+  void _cleanupTempFiles() {
+    for (final path in _tempPaths) {
+      try {
+        final f = File(path);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+    _tempPaths.clear();
+  }
+
+  Future<void> _loadMetadata({bool silent = false}) async {
     final app = context.read<AppState>();
-    setState(() => _loadingMeta = true);
+    if (!silent) {
+      setState(() => _loadingMeta = true);
+    }
 
     List<Student> students = const [];
     List<Question> questions = const [];
+    Map<(int, int), AnswerSummary> answerMap = const {};
     bool fromCache = false;
 
     try {
@@ -77,6 +112,14 @@ class _CaptureScreenState extends State<CaptureScreen> {
       questions = results[1] as List<Question>;
       await app.storage.cacheStudents(widget.exam.examId, students);
       await app.storage.cacheQuestions(widget.exam.examId, questions);
+      try {
+        final answers = await app.api.getAnswers(examId: widget.exam.examId);
+        final map = <(int, int), AnswerSummary>{};
+        for (final a in answers) {
+          map.putIfAbsent((a.studentId, a.questionId), () => a);
+        }
+        answerMap = map;
+      } catch (_) {}
     } on ApiException {
       students = await app.storage.loadCachedStudents(widget.exam.examId);
       questions = await app.storage.loadCachedQuestions(widget.exam.examId);
@@ -87,13 +130,21 @@ class _CaptureScreenState extends State<CaptureScreen> {
     setState(() {
       _students = students;
       _questions = questions;
+      _existingAnswers = answerMap;
       _usingCache = fromCache;
-      if (_selectedStudentId == null ||
+
+      if (widget.initialStudentId != null &&
+          _selectedStudentId == widget.initialStudentId &&
+          _students.any((s) => s.studentId == widget.initialStudentId)) {
+        _selectedStudentId = widget.initialStudentId;
+      } else if (_selectedStudentId == null ||
           !_students.any((s) => s.studentId == _selectedStudentId)) {
         _selectedStudentId =
             _students.isNotEmpty ? _students.first.studentId : null;
       }
+
       if (widget.initialQuestionId != null &&
+          _selectedQuestionId == widget.initialQuestionId &&
           _questions.any((q) => q.questionId == widget.initialQuestionId)) {
         _selectedQuestionId = widget.initialQuestionId;
       } else if (_selectedQuestionId == null ||
@@ -105,6 +156,133 @@ class _CaptureScreenState extends State<CaptureScreen> {
     });
   }
 
+  Future<void> _pickStudentSheet() async {
+    if (_students.isEmpty) return;
+    final searchCtrl = TextEditingController();
+    final qId = _selectedQuestionId;
+
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final query = searchCtrl.text.trim().toLowerCase();
+          final filtered = query.isEmpty
+              ? _students
+              : _students
+                  .where((s) =>
+                      s.rollNo.toLowerCase().contains(query) ||
+                      s.name.toLowerCase().contains(query))
+                  .toList();
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.65,
+            minChildSize: 0.4,
+            maxChildSize: 0.9,
+            builder: (_, scrollCtrl) => Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                14,
+                16,
+                MediaQuery.of(ctx).viewInsets.bottom + 12,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Text(
+                        'Select Student',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
+                  ),
+                  TextField(
+                    controller: searchCtrl,
+                    autofocus: _students.length > 8,
+                    decoration: const InputDecoration(
+                      hintText: 'Search roll number or student name…',
+                      prefixIcon: Icon(Icons.search),
+                    ),
+                    onChanged: (_) => setModalState(() {}),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: ListView.separated(
+                      controller: scrollCtrl,
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (_, idx) {
+                        final s = filtered[idx];
+                        final ans = qId != null
+                            ? _existingAnswers[(s.studentId, qId)]
+                            : null;
+                        final isSelected = s.studentId == _selectedStudentId;
+                        return ListTile(
+                          selected: isSelected,
+                          leading: CircleAvatar(
+                            backgroundColor: isSelected
+                                ? AppColors.navy
+                                : const Color(0xFFE2E8F0),
+                            child: Text(
+                              s.rollNo,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: isSelected
+                                    ? Colors.white
+                                    : AppColors.navy,
+                              ),
+                            ),
+                          ),
+                          title: Text(
+                            s.name,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text('Roll No. ${s.rollNo}'),
+                          trailing: ans != null
+                              ? StatusBadge(
+                                  label: ans.isConfirmed
+                                      ? '${formatMarks(ans.effectiveMark)}m ✓'
+                                      : 'PENDING',
+                                  color: ans.isConfirmed
+                                      ? AppColors.green
+                                      : AppColors.amber,
+                                  backgroundColor: ans.isConfirmed
+                                      ? AppColors.greenSoft
+                                      : AppColors.amberSoft,
+                                )
+                              : null,
+                          onTap: () => Navigator.of(ctx).pop(s.studentId),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    searchCtrl.dispose();
+    if (picked != null && mounted) {
+      setState(() => _selectedStudentId = picked);
+    }
+  }
+
   Future<void> _pickAndCrop(ImageSource source) async {
     try {
       final picked = await _picker.pickImage(
@@ -112,7 +290,9 @@ class _CaptureScreenState extends State<CaptureScreen> {
         imageQuality: 92,
       );
       if (picked == null) return;
+      _tempPaths.add(picked.path);
       final croppedPath = await _cropImage(picked.path);
+      _tempPaths.add(croppedPath);
       if (!mounted) return;
       setState(() {
         _imagePath = croppedPath;
@@ -132,7 +312,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
         uiSettings: [
           AndroidUiSettings(
             toolbarTitle: 'Crop Answer Area',
-            statusBarColor: AppColors.navy,
+            statusBarLight: false,
             toolbarColor: AppColors.navy,
             toolbarWidgetColor: Colors.white,
             activeControlsWidgetColor: AppColors.teal,
@@ -151,7 +331,6 @@ class _CaptureScreenState extends State<CaptureScreen> {
           ),
         ],
       );
-      // Gracefully keep uncropped photo if teacher cancels cropper.
       return cropped?.path ?? sourcePath;
     } catch (_) {
       return sourcePath;
@@ -161,10 +340,48 @@ class _CaptureScreenState extends State<CaptureScreen> {
   Future<void> _recropCurrent() async {
     if (_imagePath == null) return;
     final cropped = await _cropImage(_imagePath!);
+    _tempPaths.add(cropped);
     if (!mounted) return;
     setState(() {
       _imagePath = cropped;
     });
+  }
+
+  Future<void> _openExistingAnswer(AnswerSummary summary) async {
+    final app = context.read<AppState>();
+    try {
+      final detail = await app.api.getAnswer(summary.answerId);
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ReviewScreen(initialAnswer: detail),
+        ),
+      );
+      if (mounted) {
+        app.notifyWorkspaceChanged();
+        await _loadMetadata(silent: true);
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(backgroundColor: AppColors.red, content: Text(e.message)),
+      );
+    }
+  }
+
+  void _advanceToNextUngradedStudent(int currentStudentId, int questionId) {
+    if (!_autoAdvanceStudent || _students.length <= 1) return;
+    final currentIndex =
+        _students.indexWhere((s) => s.studentId == currentStudentId);
+    if (currentIndex < 0) return;
+
+    for (int offset = 1; offset < _students.length; offset++) {
+      final candidate = _students[(currentIndex + offset) % _students.length];
+      if (!_existingAnswers.containsKey((candidate.studentId, questionId))) {
+        setState(() => _selectedStudentId = candidate.studentId);
+        return;
+      }
+    }
   }
 
   Future<void> _showBlurDialog(ApiException e) async {
@@ -219,25 +436,48 @@ class _CaptureScreenState extends State<CaptureScreen> {
       return;
     }
 
+    final existing = _existingAnswers[(student.studentId, question.questionId)];
+    if (existing != null) {
+      final replaceOk = await showConfirmDialog(
+        context,
+        title: 'Replace Existing Answer?',
+        message:
+            '${student.displayLabel} already has a ${existing.isConfirmed ? 'confirmed (${formatMarks(existing.effectiveMark)}m)' : 'pending'} answer for Q${question.number}. Uploading will replace it.',
+        confirmLabel: 'Replace & Re-grade',
+        destructive: true,
+      );
+      if (!replaceOk || !mounted) return;
+    }
+
     setState(() => _submitting = true);
     final app = context.read<AppState>();
+    final uploadPath = _imagePath!;
 
     try {
       final detail = await app.api.uploadAnswer(
         questionId: question.questionId,
         studentId: student.studentId,
-        imagePath: _imagePath!,
+        imagePath: uploadPath,
       );
       if (!mounted) return;
+      _cleanupTempFiles();
       setState(() {
         _submitting = false;
         _imagePath = null;
       });
-      await Navigator.of(context).push(
+      app.notifyWorkspaceChanged();
+      final result = await Navigator.of(context).push<AnswerDetail>(
         MaterialPageRoute(
           builder: (_) => ReviewScreen(initialAnswer: detail),
         ),
       );
+      if (mounted) {
+        app.notifyWorkspaceChanged();
+        await _loadMetadata(silent: true);
+        if (result != null) {
+          _advanceToNextUngradedStudent(student.studentId, question.questionId);
+        }
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
@@ -254,10 +494,11 @@ class _CaptureScreenState extends State<CaptureScreen> {
           questionText: 'Q${question.number}: ${question.text}',
           studentId: student.studentId,
           studentLabel: student.displayLabel,
-          sourceImagePath: _imagePath!,
+          sourceImagePath: uploadPath,
           initialError: e.message,
         );
         if (!mounted) return;
+        _cleanupTempFiles();
         setState(() => _imagePath = null);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -301,9 +542,16 @@ class _CaptureScreenState extends State<CaptureScreen> {
         _selectedQuestionId != null &&
         _imagePath != null;
 
+    final selectedStudent = _students
+        .where((s) => s.studentId == _selectedStudentId)
+        .firstOrNull;
     final selectedQ = _questions
         .where((q) => q.questionId == _selectedQuestionId)
         .firstOrNull;
+    final existingForSelection =
+        (selectedStudent != null && selectedQ != null)
+            ? _existingAnswers[(selectedStudent.studentId, selectedQ.questionId)]
+            : null;
 
     final content = _loadingMeta
         ? const Center(child: CircularProgressIndicator())
@@ -349,41 +597,66 @@ class _CaptureScreenState extends State<CaptureScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Text(
-                        'Tag Answer Sheet',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
+                      Row(
+                        children: [
+                          const Text(
+                            'Tag Answer Sheet',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          const Spacer(),
+                          FilterChip(
+                            label: const Text(
+                              'Auto-next student',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                            selected: _autoAdvanceStudent,
+                            selectedColor: AppColors.tealSoft,
+                            checkmarkColor: AppColors.teal,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (val) =>
+                                setState(() => _autoAdvanceStudent = val),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Searchable Student Selector Button
+                      InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: _students.isEmpty ? null : _pickStudentSheet,
+                        child: InputDecorator(
+                          decoration: const InputDecoration(
+                            labelText: 'Student (tap to search)',
+                            prefixIcon: Icon(Icons.person_search_outlined),
+                            suffixIcon: Icon(Icons.arrow_drop_down),
+                          ),
+                          child: Text(
+                            selectedStudent?.displayLabel ??
+                                (_students.isEmpty
+                                    ? 'Add students in Students tab first'
+                                    : 'Select student'),
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              color: selectedStudent != null
+                                  ? AppColors.textPrimary
+                                  : AppColors.textMuted,
+                              fontWeight: selectedStudent != null
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),
+
                       DropdownButtonFormField<int>(
-                        value: _selectedStudentId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Student',
-                          prefixIcon: Icon(Icons.person_outline),
-                        ),
-                        items: _students
-                            .map(
-                              (s) => DropdownMenuItem<int>(
-                                value: s.studentId,
-                                child: Text(
-                                  s.displayLabel,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: _students.isEmpty
-                            ? null
-                            : (val) => setState(() => _selectedStudentId = val),
-                        hint: const Text('Add students first'),
-                      ),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<int>(
-                        value: _selectedQuestionId,
+                        key: ValueKey<int?>(_selectedQuestionId),
+                        initialValue: _selectedQuestionId,
                         isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Question',
@@ -405,6 +678,61 @@ class _CaptureScreenState extends State<CaptureScreen> {
                             : (val) => setState(() => _selectedQuestionId = val),
                         hint: const Text('Add questions first'),
                       ),
+
+                      if (existingForSelection != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: existingForSelection.isConfirmed
+                                ? AppColors.greenSoft
+                                : AppColors.amberSoft,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                existingForSelection.isConfirmed
+                                    ? Icons.check_circle_outline
+                                    : Icons.pending_actions_rounded,
+                                size: 17,
+                                color: existingForSelection.isConfirmed
+                                    ? AppColors.green
+                                    : AppColors.amber,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  existingForSelection.isConfirmed
+                                      ? 'Already graded: ${formatMarks(existingForSelection.effectiveMark)}/${formatMarks(existingForSelection.maxMarks)} marks'
+                                      : 'Pending review (${formatMarks(existingForSelection.proposedMark)}m proposed)',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: existingForSelection.isConfirmed
+                                        ? AppColors.green
+                                        : AppColors.amber,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  minimumSize: const Size(0, 30),
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 8),
+                                ),
+                                onPressed: () =>
+                                    _openExistingAnswer(existingForSelection),
+                                child: const Text('Open'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+
                       if (selectedQ != null && selectedQ.rubricCount == 0) ...[
                         const SizedBox(height: 10),
                         const Row(
@@ -477,7 +805,10 @@ class _CaptureScreenState extends State<CaptureScreen> {
                                 ),
                                 onPressed: _submitting
                                     ? null
-                                    : () => setState(() => _imagePath = null),
+                                    : () {
+                                        _cleanupTempFiles();
+                                        setState(() => _imagePath = null);
+                                      },
                                 icon: const Icon(Icons.clear, size: 18),
                                 label: const Text('Clear'),
                               ),
@@ -579,7 +910,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
                 if (_submitting) ...[
                   const SizedBox(height: 8),
                   const Text(
-                    'Running deskew, line segmentation, TrOCR & rubric matching (~10–20s on laptop)…',
+                    'Running shadow-normalized deskew, batched TrOCR & rubric matching…',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 12,
