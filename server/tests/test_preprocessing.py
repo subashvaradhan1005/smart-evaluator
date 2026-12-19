@@ -204,3 +204,35 @@ def test_uneven_paragraph_line_lengths_no_false_skew() -> None:
     )
     res = preprocess_answer_image(raw, DummyPreprocessConfig())
     assert abs(res.deskew_angle) < 0.5
+
+
+def test_exif_rotated_portrait_and_landscape_jpeg_normalized() -> None:
+    """Camera JPEGs stored sideways with EXIF Orientation=6 (90° CW) decode upright automatically."""
+    import io
+    from PIL import Image
+
+    raw_upright = make_text_image_bytes(
+        [
+            "Water moves across a membrane",
+            "from low to high solute concentration",
+        ],
+        width=800,
+        line_height=75,
+        font_size=28,
+    )
+    upright_img = Image.open(io.BytesIO(raw_upright))
+    # Rotate pixels 90° CCW (270° CW) and tag EXIF Orientation = 6 (meaning viewer must rotate 90° CW)
+    sideways_pixels = upright_img.transpose(Image.Transpose.ROTATE_90)
+    exif = sideways_pixels.getexif()
+    exif[0x0112] = 6  # Orientation = Rotate 90 CW
+    buf = io.BytesIO()
+    sideways_pixels.save(buf, format="JPEG", quality=95, exif=exif.tobytes())
+
+    decoded = load_image_bytes(buf.getvalue())
+    # Must match original upright landscape width > height (800 x ~230), NOT sideways tall (230 x 800)!
+    assert decoded.shape[1] == upright_img.width
+    assert decoded.shape[0] == upright_img.height
+
+    res = preprocess_answer_image(buf.getvalue(), DummyPreprocessConfig())
+    assert res.is_blank is False
+    assert res.line_count == 2

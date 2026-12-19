@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
@@ -10,6 +9,7 @@ import '../services/api_client.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'answer_cropper_screen.dart';
 import 'queue_screen.dart';
 import 'review_screen.dart';
 
@@ -41,7 +41,10 @@ class _CaptureScreenState extends State<CaptureScreen> {
   Map<(int, int), AnswerSummary> _existingAnswers = const {};
   int? _selectedStudentId;
   int? _selectedQuestionId;
+  String? _sourceImagePath;
   String? _imagePath;
+  int _lastQuarterTurns = 0;
+  Rect? _lastCropNorm;
   final Set<String> _tempPaths = {};
 
   bool _loadingMeta = true;
@@ -287,16 +290,37 @@ class _CaptureScreenState extends State<CaptureScreen> {
     try {
       final picked = await _picker.pickImage(
         source: source,
+        maxWidth: 2600,
+        maxHeight: 2600,
         imageQuality: 92,
       );
       if (picked == null) return;
       _tempPaths.add(picked.path);
-      final croppedPath = await _cropImage(picked.path);
-      _tempPaths.add(croppedPath);
       if (!mounted) return;
-      setState(() {
-        _imagePath = croppedPath;
-      });
+
+      final result = await _openCropper(
+        picked.path,
+        initialQuarterTurns: 0,
+        initialCrop: null,
+      );
+      if (!mounted) return;
+      if (result != null) {
+        _tempPaths.add(result.croppedFilePath);
+        setState(() {
+          _sourceImagePath = picked.path;
+          _imagePath = result.croppedFilePath;
+          _lastQuarterTurns = result.quarterTurns;
+          _lastCropNorm = result.normalizedCrop;
+        });
+      } else {
+        // Teacher closed cropper without pressing Done: keep full uncropped photo ready.
+        setState(() {
+          _sourceImagePath = picked.path;
+          _imagePath = picked.path;
+          _lastQuarterTurns = 0;
+          _lastCropNorm = const Rect.fromLTRB(0.0, 0.0, 1.0, 1.0);
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -305,45 +329,36 @@ class _CaptureScreenState extends State<CaptureScreen> {
     }
   }
 
-  Future<String> _cropImage(String sourcePath) async {
-    try {
-      final cropped = await ImageCropper().cropImage(
-        sourcePath: sourcePath,
-        uiSettings: [
-          AndroidUiSettings(
-            toolbarTitle: 'Crop Answer Area',
-            statusBarLight: false,
-            toolbarColor: AppColors.navy,
-            toolbarWidgetColor: Colors.white,
-            activeControlsWidgetColor: AppColors.teal,
-            initAspectRatio: CropAspectRatioPreset.original,
-            lockAspectRatio: false,
-            aspectRatioPresets: const [
-              CropAspectRatioPreset.original,
-              CropAspectRatioPreset.ratio4x3,
-              CropAspectRatioPreset.ratio16x9,
-              CropAspectRatioPreset.square,
-            ],
-          ),
-          IOSUiSettings(
-            title: 'Crop Answer Area',
-            aspectRatioLockEnabled: false,
-          ),
-        ],
-      );
-      return cropped?.path ?? sourcePath;
-    } catch (_) {
-      return sourcePath;
-    }
+  Future<AnswerCropResult?> _openCropper(
+    String sourcePath, {
+    required int initialQuarterTurns,
+    required Rect? initialCrop,
+  }) async {
+    return Navigator.of(context).push<AnswerCropResult>(
+      MaterialPageRoute(
+        builder: (_) => AnswerCropperScreen(
+          sourcePath: sourcePath,
+          initialQuarterTurns: initialQuarterTurns,
+          initialNormalizedCrop: initialCrop,
+        ),
+      ),
+    );
   }
 
   Future<void> _recropCurrent() async {
-    if (_imagePath == null) return;
-    final cropped = await _cropImage(_imagePath!);
-    _tempPaths.add(cropped);
-    if (!mounted) return;
+    final baseSource = _sourceImagePath ?? _imagePath;
+    if (baseSource == null) return;
+    final result = await _openCropper(
+      baseSource,
+      initialQuarterTurns: _lastQuarterTurns,
+      initialCrop: _lastCropNorm,
+    );
+    if (!mounted || result == null) return;
+    _tempPaths.add(result.croppedFilePath);
     setState(() {
-      _imagePath = cropped;
+      _imagePath = result.croppedFilePath;
+      _lastQuarterTurns = result.quarterTurns;
+      _lastCropNorm = result.normalizedCrop;
     });
   }
 
@@ -463,7 +478,10 @@ class _CaptureScreenState extends State<CaptureScreen> {
       _cleanupTempFiles();
       setState(() {
         _submitting = false;
+        _sourceImagePath = null;
         _imagePath = null;
+        _lastQuarterTurns = 0;
+        _lastCropNorm = null;
       });
       app.notifyWorkspaceChanged();
       final result = await Navigator.of(context).push<AnswerDetail>(
@@ -499,7 +517,12 @@ class _CaptureScreenState extends State<CaptureScreen> {
         );
         if (!mounted) return;
         _cleanupTempFiles();
-        setState(() => _imagePath = null);
+        setState(() {
+          _sourceImagePath = null;
+          _imagePath = null;
+          _lastQuarterTurns = 0;
+          _lastCropNorm = null;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: AppColors.amber,
@@ -793,8 +816,8 @@ class _CaptureScreenState extends State<CaptureScreen> {
                             Expanded(
                               child: OutlinedButton.icon(
                                 onPressed: _submitting ? null : _recropCurrent,
-                                icon: const Icon(Icons.crop_rounded, size: 18),
-                                label: const Text('Crop Again'),
+                                icon: const Icon(Icons.crop_rotate_rounded, size: 18),
+                                label: const Text('Rotate / Crop'),
                               ),
                             ),
                             const SizedBox(width: 10),
@@ -807,7 +830,12 @@ class _CaptureScreenState extends State<CaptureScreen> {
                                     ? null
                                     : () {
                                         _cleanupTempFiles();
-                                        setState(() => _imagePath = null);
+                                        setState(() {
+                                          _sourceImagePath = null;
+                                          _imagePath = null;
+                                          _lastQuarterTurns = 0;
+                                          _lastCropNorm = null;
+                                        });
                                       },
                                 icon: const Icon(Icons.clear, size: 18),
                                 label: const Text('Clear'),

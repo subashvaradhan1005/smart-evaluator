@@ -8,10 +8,12 @@ and horizontal projection line splitting.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import io
 from typing import Protocol
 
 import cv2
 import numpy as np
+from PIL import Image, ImageOps
 
 
 class PreprocessingConfig(Protocol):
@@ -35,9 +37,17 @@ class PreprocessResult:
 
 
 def load_image_bytes(raw: bytes) -> np.ndarray:
-    """Decode raw image bytes into an RGB uint8 numpy array. Raises ValueError if corrupt."""
+    """Decode raw image bytes into an EXIF-oriented RGB uint8 numpy array. Raises ValueError if corrupt."""
     if not raw:
         raise ValueError("Empty image payload")
+    try:
+        with Image.open(io.BytesIO(raw)) as pil_img:
+            oriented = ImageOps.exif_transpose(pil_img).convert("RGB")
+            arr = np.array(oriented, dtype=np.uint8, copy=True)
+            if arr.size > 0:
+                return np.ascontiguousarray(arr)
+    except Exception:
+        pass
     buf = np.frombuffer(raw, dtype=np.uint8)
     bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
     if bgr is None or bgr.size == 0:
