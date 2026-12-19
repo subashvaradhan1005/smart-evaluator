@@ -1,0 +1,1450 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Evaluator — Full System Architecture, UI Scene Flow & Technical Presentation</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-alt: #111827;
+      --card: #162033;
+      --card-hover: #1d2a44;
+      --border: #283655;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --navy: #1a2b3c;
+      --teal: #14b8a6;
+      --teal-dark: #0f766e;
+      --blue: #38bdf8;
+      --amber: #f59e0b;
+      --coral: #f97316;
+      --red: #ef4444;
+      --green: #22c55e;
+      --purple: #a78bfa;
+      --code-bg: #090e1a;
+      --shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+    }
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --bg-alt: #f1f5f9;
+      --card: #ffffff;
+      --card-hover: #f8fafc;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --teal: #0f766e;
+      --blue: #0284c7;
+      --code-bg: #0f172a;
+      --shadow: 0 14px 32px rgba(15, 23, 42, 0.08);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding-bottom: 80px;
+    }
+    code, pre {
+      font-family: "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    /* Sticky Top Nav */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(11, 17, 32, 0.88);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    html[data-theme="light"] .topbar {
+      background: rgba(248, 250, 252, 0.9);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 800;
+      font-size: 1.1rem;
+      letter-spacing: -0.02em;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, var(--teal), var(--blue));
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 900;
+    }
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.86rem;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 7px;
+      transition: 0.18s;
+    }
+    .nav-links a:hover {
+      color: var(--text);
+      background: var(--card);
+    }
+    .controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .btn {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 13px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.18s;
+    }
+    .btn:hover { background: var(--card-hover); border-color: var(--teal); }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--teal-dark), var(--teal));
+      color: #fff;
+      border: none;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 0 28px;
+    }
+
+    /* Sections / Slides */
+    section.slide {
+      padding: 56px 0 36px;
+      border-bottom: 1px solid var(--border);
+    }
+    body.deck-mode section.slide {
+      display: none;
+      min-height: calc(100vh - 70px);
+      border-bottom: none;
+      padding: 38px 0 60px;
+    }
+    body.deck-mode section.slide.active-slide {
+      display: block;
+      animation: fadeIn 0.24s ease;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 0.76rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--teal);
+      background: rgba(20, 184, 166, 0.12);
+      border: 1px solid rgba(20, 184, 166, 0.3);
+      padding: 4px 11px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-size: clamp(2.1rem, 4vw, 3.3rem);
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+      margin-bottom: 16px;
+    }
+    h2 {
+      font-size: clamp(1.55rem, 2.6vw, 2.15rem);
+      letter-spacing: -0.02em;
+      margin-bottom: 10px;
+    }
+    h3 {
+      font-size: 1.14rem;
+      margin-bottom: 8px;
+    }
+    .lead {
+      font-size: 1.12rem;
+      color: var(--muted);
+      max-width: 880px;
+      margin-bottom: 28px;
+    }
+
+    /* Grids & Cards */
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 24px; }
+    @media (max-width: 640px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: var(--shadow);
+    }
+    .stat-num {
+      font-size: 2.2rem;
+      font-weight: 850;
+      letter-spacing: -0.03em;
+      background: linear-gradient(135deg, var(--teal), var(--blue));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      line-height: 1.1;
+      margin-bottom: 6px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    .b-green { background: rgba(34,197,94,0.15); color: #4ade80; border: 1px solid rgba(34,197,94,0.35); }
+    .b-amber { background: rgba(245,158,11,0.15); color: #fbbf24; border: 1px solid rgba(245,158,11,0.35); }
+    .b-red   { background: rgba(239,68,68,0.15);  color: #f87171; border: 1px solid rgba(239,68,68,0.35); }
+    .b-blue  { background: rgba(56,189,248,0.15); color: #38bdf8; border: 1px solid rgba(56,189,248,0.35); }
+    .b-purple{ background: rgba(167,139,250,0.15);color: #c4b5fd; border: 1px solid rgba(167,139,250,0.35); }
+    html[data-theme="light"] .b-green { color: #15803d; }
+    html[data-theme="light"] .b-amber { color: #b45309; }
+    html[data-theme="light"] .b-red   { color: #b91c1c; }
+    html[data-theme="light"] .b-blue  { color: #0369a1; }
+    html[data-theme="light"] .b-purple{ color: #6d28d9; }
+
+    /* Diagram Wrappers */
+    .diagram-box {
+      background: var(--bg-alt);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      overflow-x: auto;
+      margin-top: 16px;
+    }
+    .diagram-box svg {
+      width: 100%;
+      height: auto;
+      min-width: 760px;
+      display: block;
+    }
+
+    /* Interactive Phone UI Scene Explorer */
+    .scene-explorer {
+      display: grid;
+      grid-template-columns: 290px 360px 1fr;
+      gap: 24px;
+      align-items: start;
+      margin-top: 20px;
+    }
+    @media (max-width: 1080px) {
+      .scene-explorer { grid-template-columns: 1fr; }
+    }
+    .screen-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .screen-tab {
+      text-align: left;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 11px 14px;
+      border-radius: 11px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      transition: 0.16s;
+    }
+    .screen-tab:hover { border-color: var(--teal); }
+    .screen-tab.active {
+      background: linear-gradient(135deg, rgba(15,118,110,0.32), rgba(56,189,248,0.18));
+      border-color: var(--teal);
+      box-shadow: 0 0 0 1px var(--teal);
+    }
+    .step-pill {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: rgba(255,255,255,0.08);
+      display: grid;
+      place-items: center;
+      font-size: 0.76rem;
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+    .screen-tab.active .step-pill {
+      background: var(--teal);
+      color: #fff;
+    }
+
+    /* Realistic Android Phone Frame */
+    .phone-frame {
+      width: 344px;
+      margin: 0 auto;
+      background: #0f172a;
+      border: 10px solid #1e293b;
+      border-radius: 40px;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+      color: #0f172a;
+    }
+    .phone-status {
+      background: #1a2b3c;
+      color: #cbd5e1;
+      font-size: 0.7rem;
+      padding: 8px 18px 4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .punch-hole {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #020617;
+    }
+    .phone-appbar {
+      background: #1a2b3c;
+      color: #fff;
+      padding: 11px 16px 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+      font-size: 0.94rem;
+    }
+    .phone-body {
+      background: #f1f5f9;
+      min-height: 490px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 0.81rem;
+    }
+    .p-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 11px 12px;
+      box-shadow: 0 2px 6px rgba(15,23,42,0.04);
+    }
+    .p-input {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.79rem;
+      color: #0f172a;
+      margin-top: 4px;
+    }
+    .p-btn {
+      background: #0f766e;
+      color: #fff;
+      text-align: center;
+      padding: 10px;
+      border-radius: 9px;
+      font-weight: 700;
+      font-size: 0.82rem;
+    }
+    .p-btn-navy { background: #1a2b3c; }
+    .p-btn-outline {
+      background: #fff;
+      color: #1a2b3c;
+      border: 1.5px solid #cbd5e1;
+    }
+    .p-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .p-muted { color: #64748b; font-size: 0.73rem; }
+    .p-bar {
+      height: 6px;
+      border-radius: 99px;
+      background: #e2e8f0;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    .p-bar > span { display: block; height: 100%; border-radius: 99px; background: #0f766e; }
+    .phone-bottomnav {
+      background: #ffffff;
+      border-top: 1px solid #e2e8f0;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      padding: 7px 4px 10px;
+      text-align: center;
+      font-size: 0.68rem;
+      color: #64748b;
+      font-weight: 600;
+    }
+    .phone-bottomnav .active-nav { color: #0f766e; font-weight: 800; }
+
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      margin-top: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--teal);
+      font-size: 0.77rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      background: rgba(20, 184, 166, 0.06);
+    }
+
+    /* Code & Folder Tree */
+    pre.code-block {
+      background: var(--code-bg);
+      color: #e2e8f0;
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 18px 20px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+      line-height: 1.55;
+      margin-top: 10px;
+    }
+    .hl-dir  { color: #38bdf8; font-weight: 700; }
+    .hl-file { color: #a7f3d0; }
+    .hl-cmt  { color: #94a3b8; }
+    .hl-cmd  { color: #fbbf24; }
+
+    .feature-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin-top: 12px;
+    }
+    .feature-list li {
+      padding-left: 22px;
+      position: relative;
+      font-size: 0.91rem;
+    }
+    .feature-list li::before {
+      content: "▸";
+      position: absolute;
+      left: 4px;
+      color: var(--teal);
+      font-weight: 900;
+    }
+
+    /* Deck Footer Bar */
+    .deck-footer {
+      display: none;
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: var(--bg-alt);
+      border-top: 1px solid var(--border);
+      padding: 10px 28px;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 99;
+    }
+    body.deck-mode .deck-footer { display: flex; }
+  </style>
+</head>
+<body>
+
+  <!-- Top Navigation -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">SE</div>
+      <div>
+        Smart Evaluator
+        <span style="font-size:0.75rem;color:var(--muted);font-weight:500;display:block;line-height:1;">
+          Phase-II Full System &amp; UI Flow Presentation
+        </span>
+      </div>
+    </div>
+    <nav class="nav-links">
+      <a href="#s1" onclick="jumpSlide(0)">1. Overview</a>
+      <a href="#s2" onclick="jumpSlide(1)">2. Architecture</a>
+      <a href="#s3" onclick="jumpSlide(2)">3. 10-Stage AI Pipeline</a>
+      <a href="#s4" onclick="jumpSlide(3)">4. UI Scene Flow (10 Screens)</a>
+      <a href="#s5" onclick="jumpSlide(4)">5. Sequence &amp; DB Schema</a>
+      <a href="#s6" onclick="jumpSlide(5)">6. Tools &amp; Safeguards</a>
+      <a href="#s7" onclick="jumpSlide(6)">7. Folder Tree &amp; Runbook</a>
+    </nav>
+    <div class="controls">
+      <button class="btn" onclick="toggleTheme()" id="themeBtn">☀ Light Mode</button>
+      <button class="btn btn-primary" onclick="toggleDeckMode()" id="deckBtn">▶ Slide Mode</button>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- ==================== SLIDE 1: HERO & OVERVIEW ==================== -->
+    <section class="slide active-slide" id="s1">
+      <span class="eyebrow">B.Tech CSE · Dr. M.G.R. Educational &amp; Research Institute</span>
+      <h1>Smart Evaluator:<br/>Rubric-Based Offline AI Grading for Handwritten Answers</h1>
+      <p class="lead">
+        A 100% open-source, offline-capable mobile &amp; local-server platform that converts a slow, fatiguing act of reading and composing marks into a <strong>1-second act of verifying an explainable AI proposal</strong> — while keeping the classroom teacher as the final authority.
+      </p>
+
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:28px;">
+        <span class="badge b-blue">Subash Varadhan (231061201008)</span>
+        <span class="badge b-blue">Sarath Kumar M (231061201007)</span>
+        <span class="badge b-green">✓ 38 / 38 Automated Tests Passing</span>
+        <span class="badge b-purple">✓ Standalone Android 15 APK Ready (52 MB)</span>
+        <span class="badge b-amber">₹0 Cloud / API / Licence Cost</span>
+      </div>
+
+      <div class="grid-4" style="margin-bottom:26px;">
+        <div class="card">
+          <div class="stat-num">1.04 s</div>
+          <h3>Offline End-to-End Speed</h3>
+          <p style="font-size:0.86rem;color:var(--muted);">5 ms OpenCV + 0.90 s TrOCR + 134 ms MiniLM (~14× faster than the 15 s Phase-I target).</p>
+        </div>
+        <div class="card">
+          <div class="stat-num">10 Screens</div>
+          <h3>Complete Teacher Mobile App</h3>
+          <p style="font-size:0.86rem;color:var(--muted);">Login, Exams, 4-Tab Hub, Students, Questions, Rubric/Distractors, uCrop Capture, Evidence Review, Offline Queue &amp; CSV.</p>
+        </div>
+        <div class="card">
+          <div class="stat-num">8 Detectors</div>
+          <h3>Zero Silent Wrong Marks</h3>
+          <p style="font-size:0.86rem;color:var(--muted);">Blur, blank page, line fallback, low OCR confidence, ±0.05 boundary, distractor match, over-max cap, offline queue.</p>
+        </div>
+        <div class="card">
+          <div class="stat-num">100% Local</div>
+          <h3>Private By Design</h3>
+          <p style="font-size:0.86rem;color:var(--muted);">Runs over USB (<code>adb reverse</code>) or private Wi-Fi hotspot with zero internet. Student sheets never leave the teacher's laptop.</p>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>1. Teacher Is the Authority</h3>
+          <p style="font-size:0.88rem;color:var(--muted);">No mark is ever final until confirmed. Both <code>proposed_mark</code> and <code>final_mark</code> are retained in SQLite so override rates can be audited.</p>
+        </div>
+        <div class="card">
+          <h3>2. Content, Never Grammar</h3>
+          <p style="font-size:0.88rem;color:var(--muted);">Sentence embeddings (<code>all-MiniLM-L6-v2</code>) credit paraphrased ideas (even without keywords!) and never penalise spelling or OCR typos.</p>
+        </div>
+        <div class="card">
+          <h3>3. Opposite-Statement Defence</h3>
+          <p style="font-size:0.88rem;color:var(--muted);">Teacher-declared <strong>Distractor Rubric Points (0 marks)</strong> catch reversed misconceptions (e.g. <em>high → low</em> vs <em>low → high</em> concentration).</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 2: 3-LAYER SYSTEM ARCHITECTURE ==================== -->
+    <section class="slide" id="s2">
+      <span class="eyebrow">System Architecture &amp; Interaction</span>
+      <h2>Three-Layer Local Offline Architecture</h2>
+      <p class="lead">
+        Heavy Transformer OCR and semantic embedding models run on the teacher's laptop (accelerated via Apple Silicon <code>MPS</code> or CPU), while the Flutter Android phone handles camera capture, manual cropping, offline queueing, and rapid 1-tap teacher verification.
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 1080 430" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="gNavy" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#1e3a5f"/>
+              <stop offset="100%" stop-color="#152238"/>
+            </linearGradient>
+            <linearGradient id="gTeal" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#0f766e"/>
+              <stop offset="100%" stop-color="#115e59"/>
+            </linearGradient>
+            <linearGradient id="gSlate" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#1e293b"/>
+              <stop offset="100%" stop-color="#0f172a"/>
+            </linearGradient>
+            <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#14b8a6"/>
+            </marker>
+          </defs>
+
+          <!-- Layer 1: Mobile -->
+          <rect x="20" y="16" width="1040" height="112" rx="16" fill="url(#gNavy)" stroke="#38bdf8" stroke-width="1.5"/>
+          <text x="42" y="42" fill="#38bdf8" font-size="13" font-weight="800">PRESENTATION LAYER · FLUTTER ANDROID APP (mobile/)</text>
+          <rect x="42" y="56" width="165" height="54" rx="10" fill="#0f172a" stroke="#475569"/>
+          <text x="124" y="79" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Auth &amp; Keystore</text>
+          <text x="124" y="97" text-anchor="middle" fill="#94a3b8" font-size="11">Bearer Token + LAN URL</text>
+
+          <rect x="225" y="56" width="190" height="54" rx="10" fill="#0f172a" stroke="#475569"/>
+          <text x="320" y="79" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Exam &amp; Rubric Setup</text>
+          <text x="320" y="97" text-anchor="middle" fill="#94a3b8" font-size="11">Concepts + Distractors</text>
+
+          <rect x="433" y="56" width="195" height="54" rx="10" fill="#0f172a" stroke="#475569"/>
+          <text x="530" y="79" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Camera &amp; uCrop</text>
+          <text x="530" y="97" text-anchor="middle" fill="#94a3b8" font-size="11">Free-aspect Answer Crop</text>
+
+          <rect x="646" y="56" width="195" height="54" rx="10" fill="#0f172a" stroke="#f59e0b"/>
+          <text x="743" y="79" text-anchor="middle" fill="#fbbf24" font-size="13" font-weight="700">Offline Queue (FR-11)</text>
+          <text x="743" y="97" text-anchor="middle" fill="#94a3b8" font-size="11">queue.json + Local Photos</text>
+
+          <rect x="859" y="56" width="180" height="54" rx="10" fill="#0f172a" stroke="#22c55e"/>
+          <text x="949" y="79" text-anchor="middle" fill="#4ade80" font-size="13" font-weight="700">Review &amp; CSV Share</text>
+          <text x="949" y="97" text-anchor="middle" fill="#94a3b8" font-size="11">1-Tap Accept / Override</text>
+
+          <!-- Transport Arrow -->
+          <line x1="540" y1="130" x2="540" y2="168" stroke="#14b8a6" stroke-width="2.5" marker-end="url(#arrowTeal)" marker-start="url(#arrowTeal)"/>
+          <rect x="335" y="137" width="410" height="24" rx="12" fill="#0f172a" stroke="#14b8a6"/>
+          <text x="540" y="153" text-anchor="middle" fill="#5eead4" font-size="11.5" font-weight="700">HTTP / REST JSON &amp; Multipart · USB (adb reverse) or Local Wi-Fi Hotspot</text>
+
+          <!-- Layer 2: Server -->
+          <rect x="20" y="172" width="1040" height="122" rx="16" fill="url(#gTeal)" stroke="#5eead4" stroke-width="1.5"/>
+          <text x="42" y="198" fill="#ccfbf1" font-size="13" font-weight="800">APPLICATION LAYER · FASTAPI EVALUATION SERVER ON MAC (server/app/)</text>
+
+          <rect x="42" y="212" width="185" height="64" rx="10" fill="#0b1120" stroke="#2dd4bf"/>
+          <text x="134" y="237" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">1. Auth &amp; Routers</text>
+          <text x="134" y="255" text-anchor="middle" fill="#94a3b8" font-size="11">bcrypt + SHA-256 Sessions</text>
+
+          <rect x="247" y="212" width="230" height="64" rx="10" fill="#0b1120" stroke="#2dd4bf"/>
+          <text x="362" y="237" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">2. OpenCV Preprocessing</text>
+          <text x="362" y="255" text-anchor="middle" fill="#94a3b8" font-size="11">Blur/Blank · Deskew · Otsu · Split</text>
+
+          <rect x="497" y="212" width="250" height="64" rx="10" fill="#0b1120" stroke="#2dd4bf"/>
+          <text x="622" y="237" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">3. TrOCR Handwriting OCR</text>
+          <text x="622" y="255" text-anchor="middle" fill="#94a3b8" font-size="11">Apple MPS GPU · Token Confidence</text>
+
+          <rect x="767" y="212" width="272" height="64" rx="10" fill="#0b1120" stroke="#2dd4bf"/>
+          <text x="903" y="237" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">4. MiniLM Semantic Evaluator</text>
+          <text x="903" y="255" text-anchor="middle" fill="#94a3b8" font-size="11">Phrase Spans · Distractors · Flags</text>
+
+          <line x1="227" y1="244" x2="245" y2="244" stroke="#5eead4" stroke-width="2" marker-end="url(#arrowTeal)"/>
+          <line x1="477" y1="244" x2="495" y2="244" stroke="#5eead4" stroke-width="2" marker-end="url(#arrowTeal)"/>
+          <line x1="747" y1="244" x2="765" y2="244" stroke="#5eead4" stroke-width="2" marker-end="url(#arrowTeal)"/>
+
+          <!-- Storage Arrow -->
+          <line x1="540" y1="296" x2="540" y2="322" stroke="#14b8a6" stroke-width="2.5" marker-end="url(#arrowTeal)" marker-start="url(#arrowTeal)"/>
+
+          <!-- Layer 3: Data -->
+          <rect x="20" y="324" width="1040" height="92" rx="16" fill="url(#gSlate)" stroke="#64748b" stroke-width="1.5"/>
+          <text x="42" y="349" fill="#94a3b8" font-size="13" font-weight="800">LOCAL DATA &amp; MODEL LAYER · ON TEACHER'S MAC (server/data/ &amp; server/models_cache/)</text>
+
+          <rect x="42" y="360" width="320" height="44" rx="9" fill="#162033" stroke="#475569"/>
+          <text x="202" y="387" text-anchor="middle" fill="#e2e8f0" font-size="12.5" font-weight="700">SQLite WAL DB (8 Relations + Vector Cache)</text>
+
+          <rect x="382" y="360" width="315" height="44" rx="9" fill="#162033" stroke="#475569"/>
+          <text x="539" y="387" text-anchor="middle" fill="#e2e8f0" font-size="12.5" font-weight="700">Local Answer Image Store (server/data/images/)</text>
+
+          <rect x="717" y="360" width="322" height="44" rx="9" fill="#162033" stroke="#475569"/>
+          <text x="878" y="387" text-anchor="middle" fill="#e2e8f0" font-size="12.5" font-weight="700">Offline Weights Cache (TrOCR + MiniLM · 558 MB)</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 3: 10-STAGE AI PIPELINE ==================== -->
+    <section class="slide" id="s3">
+      <span class="eyebrow">Image Processing &amp; Semantic NLP</span>
+      <h2>10-Stage Photograph-to-Mark Pipeline</h2>
+      <p class="lead">
+        Classical computer vision prepares clean horizontal text lines without adding extra neural detector overhead, TrOCR transcribes unconstrained handwriting, and <code>all-MiniLM-L6-v2</code> scores concept phrases against the teacher's rubric and distractors.
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 1080 305" xmlns="http://www.w3.org/2000/svg">
+          <!-- Row 1: Transcription -->
+          <text x="25" y="28" fill="#fb923c" font-size="13" font-weight="800">PATH A · IMAGE PROCESSING &amp; HANDWRITING TRANSCRIPTION (FR-4, FR-5)</text>
+          <g transform="translate(20,42)">
+            <rect width="190" height="88" rx="12" fill="#162033" stroke="#f97316"/>
+            <circle cx="24" cy="24" r="12" fill="#f97316"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">1</text>
+            <text x="44" y="28" fill="#f8fafc" font-size="13" font-weight="700">Capture &amp; Crop</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">1 answer per photo;</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">free-aspect uCrop</text>
+          </g>
+          <g transform="translate(232,42)">
+            <rect width="190" height="88" rx="12" fill="#162033" stroke="#f97316"/>
+            <circle cx="24" cy="24" r="12" fill="#f97316"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">2</text>
+            <text x="44" y="28" fill="#f8fafc" font-size="13" font-weight="700">Quality Gates</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">Laplacian blur (&lt;60)</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">&amp; FG blank ratio</text>
+          </g>
+          <g transform="translate(444,42)">
+            <rect width="190" height="88" rx="12" fill="#162033" stroke="#f97316"/>
+            <circle cx="24" cy="24" r="12" fill="#f97316"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">3</text>
+            <text x="44" y="28" fill="#f8fafc" font-size="13" font-weight="700">Deskew &amp; Otsu</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">minAreaRect angle fix</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">+ Otsu binarisation</text>
+          </g>
+          <g transform="translate(656,42)">
+            <rect width="190" height="88" rx="12" fill="#162033" stroke="#f97316"/>
+            <circle cx="24" cy="24" r="12" fill="#f97316"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">4</text>
+            <text x="44" y="28" fill="#f8fafc" font-size="13" font-weight="700">Line Projection</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">Horizontal ink profile</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">troughs (+fallback)</text>
+          </g>
+          <g transform="translate(868,42)">
+            <rect width="190" height="88" rx="12" fill="#162033" stroke="#f97316"/>
+            <circle cx="24" cy="24" r="12" fill="#f97316"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">5</text>
+            <text x="44" y="28" fill="#f8fafc" font-size="13" font-weight="700">TrOCR Read</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">Space-joined lines +</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">mean token score</text>
+          </g>
+
+          <!-- Row 2: Evaluation -->
+          <text x="25" y="176" fill="#2dd4bf" font-size="13" font-weight="800">PATH B · SEMANTIC RUBRIC &amp; DISTRACTOR EVALUATION (FR-6, FR-7, FR-8)</text>
+          <g transform="translate(20,190)">
+            <rect width="190" height="94" rx="12" fill="#162033" stroke="#14b8a6"/>
+            <circle cx="24" cy="24" r="12" fill="#0f766e"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">6</text>
+            <text x="44" y="28" fill="#f8fafc" font-size="13" font-weight="700">Phrase Spans</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">Sentences, conjunctions,</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">prepositions + full text</text>
+          </g>
+          <g transform="translate(232,190)">
+            <rect width="190" height="94" rx="12" fill="#162033" stroke="#14b8a6"/>
+            <circle cx="24" cy="24" r="12" fill="#0f766e"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">7</text>
+            <text x="44" y="28" fill="#f8fafc" font-size="13" font-weight="700">MiniLM Embed</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">384-d L2 vectors</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">(rubric cached in DB)</text>
+          </g>
+          <g transform="translate(444,190)">
+            <rect width="190" height="94" rx="12" fill="#162033" stroke="#14b8a6"/>
+            <circle cx="24" cy="24" r="12" fill="#0f766e"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">8</text>
+            <text x="44" y="28" fill="#f8fafc" font-size="13" font-weight="700">Best Span Match</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">Max cosine similarity</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">per rubric concept</text>
+          </g>
+          <g transform="translate(656,190)">
+            <rect width="190" height="94" rx="12" fill="#162033" stroke="#ef4444"/>
+            <circle cx="24" cy="24" r="12" fill="#dc2626"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">9</text>
+            <text x="44" y="28" fill="#fca5a5" font-size="13" font-weight="700">Distractor Gate</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">If d_sim &gt; raw_sim:</text>
+            <text x="16" y="69" fill="#fca5a5" font-size="11.5">award 0 &amp; flag reason</text>
+          </g>
+          <g transform="translate(868,190)">
+            <rect width="190" height="94" rx="12" fill="#162033" stroke="#22c55e"/>
+            <circle cx="24" cy="24" r="12" fill="#16a34a"/><text x="24" y="28" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">10</text>
+            <text x="44" y="28" fill="#86efac" font-size="13" font-weight="700">Band &amp; Evidence</text>
+            <text x="16" y="52" fill="#94a3b8" font-size="11.5">≥0.65 Full · ≥0.45 Half</text>
+            <text x="16" y="69" fill="#94a3b8" font-size="11.5">+0.02 hint · cap at Max</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="grid-2" style="margin-top:22px;">
+        <div class="card">
+          <h3>Live Verified Example #1 — Correct Answer (<code>3.0 / 3.0</code>)</h3>
+          <p style="font-size:0.85rem;color:var(--muted);margin-bottom:8px;">OCR Output: <em>"Water moves across a semi-permeable membrane from low to high solute concentration during osmosis ."</em></p>
+          <table>
+            <thead><tr><th>Rubric Concept</th><th>Best Matched Span</th><th>Cosine</th><th>Awarded</th></tr></thead>
+            <tbody>
+              <tr><td>Movement of water or solvent</td><td><code>Water moves</code></td><td><strong>0.718</strong></td><td><span class="badge b-green">1.0 / 1.0</span></td></tr>
+              <tr><td>Through a semi-permeable membrane</td><td><code>across a semi-permeable membrane</code></td><td><strong>0.935</strong></td><td><span class="badge b-green">1.0 / 1.0</span></td></tr>
+              <tr><td>From low to high solute concentration</td><td><code>from low to high solute concentration</code></td><td><strong>1.000</strong></td><td><span class="badge b-green">1.0 / 1.0</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3>Live Verified Example #2 — Opposite Direction (<code>2.0 / 3.0</code>)</h3>
+          <p style="font-size:0.85rem;color:var(--muted);margin-bottom:8px;">OCR Output: <em>"Water moves across a semi-permeable membrane from <strong>high to low</strong> solute concentration during osmosis ."</em></p>
+          <table>
+            <thead><tr><th>Rubric Concept</th><th>Best Matched Span</th><th>Status</th><th>Awarded</th></tr></thead>
+            <tbody>
+              <tr><td>Movement of water or solvent</td><td><code>Water moves</code></td><td>0.718</td><td><span class="badge b-green">1.0 / 1.0</span></td></tr>
+              <tr><td>Through a semi-permeable membrane</td><td><code>across a semi-permeable membrane</code></td><td>0.935</td><td><span class="badge b-green">1.0 / 1.0</span></td></tr>
+              <tr><td>From low to high solute concentration</td><td><code>from high to low solute concentration</code></td><td><span class="badge b-red">Distractor 1.000 &gt; 0.997</span></td><td><span class="badge b-red">0.0 / 1.0</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 4: UI SCENE FLOW & INTERACTIVE SIMULATOR ==================== -->
+    <section class="slide" id="s4">
+      <span class="eyebrow">Mobile App UI Scene Flow &amp; Features</span>
+      <h2>Interactive 10-Screen Flutter UI Explorer</h2>
+      <p class="lead">
+        Click any screen on the left to inspect its live UI layout, teacher workflow features, and backend API interaction. Use this directly during your demo to walk examiners through every screen!
+      </p>
+
+      <!-- Scene Transition Flow Diagram -->
+      <div class="diagram-box" style="margin-bottom:24px;">
+        <svg viewBox="0 0 1080 155" xmlns="http://www.w3.org/2000/svg">
+          <text x="20" y="22" fill="#38bdf8" font-size="12.5" font-weight="800">UI NAVIGATION &amp; SCENE TRANSITION FLOW</text>
+          <g font-size="11.5" font-weight="700" text-anchor="middle">
+            <rect x="20" y="38" width="120" height="50" rx="10" fill="#162033" stroke="#38bdf8"/>
+            <text x="80" y="61" fill="#fff">1. Login</text>
+            <text x="80" y="77" fill="#94a3b8" font-size="10">Server URL + Auth</text>
+
+            <line x1="140" y1="63" x2="168" y2="63" stroke="#14b8a6" stroke-width="2" marker-end="url(#arrowTeal)"/>
+
+            <rect x="170" y="38" width="135" height="50" rx="10" fill="#162033" stroke="#38bdf8"/>
+            <text x="237" y="61" fill="#fff">2. Exams List</text>
+            <text x="237" y="77" fill="#94a3b8" font-size="10">Queue Badge + CRUD</text>
+
+            <line x1="305" y1="63" x2="333" y2="63" stroke="#14b8a6" stroke-width="2" marker-end="url(#arrowTeal)"/>
+
+            <rect x="335" y="38" width="145" height="50" rx="10" fill="#0f766e" stroke="#5eead4"/>
+            <text x="407" y="61" fill="#fff">3. Exam Hub</text>
+            <text x="407" y="77" fill="#ccfbf1" font-size="10">4-Tab Bottom Nav</text>
+
+            <line x1="480" y1="50" x2="518" y2="34" stroke="#14b8a6" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+            <line x1="480" y1="63" x2="518" y2="75" stroke="#14b8a6" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+            <line x1="480" y1="76" x2="518" y2="118" stroke="#14b8a6" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+
+            <rect x="520" y="12" width="165" height="40" rx="8" fill="#162033" stroke="#475569"/>
+            <text x="602" y="36" fill="#e2e8f0">4–5. Students &amp; Questions</text>
+
+            <line x1="685" y1="32" x2="715" y2="32" stroke="#14b8a6" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+            <rect x="717" y="12" width="170" height="40" rx="8" fill="#162033" stroke="#a78bfa"/>
+            <text x="802" y="36" fill="#ddd6fe">6. Rubric &amp; Distractors</text>
+
+            <rect x="520" y="58" width="165" height="40" rx="8" fill="#162033" stroke="#f97316"/>
+            <text x="602" y="82" fill="#fed7aa">7. Capture &amp; uCrop</text>
+
+            <line x1="685" y1="78" x2="715" y2="78" stroke="#14b8a6" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+            <rect x="717" y="58" width="170" height="40" rx="8" fill="#162033" stroke="#22c55e"/>
+            <text x="802" y="82" fill="#bbf7d0">8. Review &amp; Override</text>
+
+            <line x1="887" y1="78" x2="915" y2="78" stroke="#14b8a6" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+            <rect x="917" y="58" width="145" height="40" rx="8" fill="#162033" stroke="#f59e0b"/>
+            <text x="989" y="82" fill="#fde68a">9. Offline Queue</text>
+
+            <rect x="520" y="104" width="367" height="40" rx="8" fill="#162033" stroke="#38bdf8"/>
+            <text x="703" y="128" fill="#bae6fd">10. Results Register &amp; 1-Tap RFC-4180 CSV Export / Share</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- 3-Column Interactive Simulator -->
+      <div class="scene-explorer">
+        <div class="screen-tabs" id="screenTabs"></div>
+        <div id="phoneViewport"></div>
+        <div class="card" id="screenDetails"></div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 5: SEQUENCE & DATABASE ER SCHEMA ==================== -->
+    <section class="slide" id="s5">
+      <span class="eyebrow">API Lifecycle &amp; Data Persistence</span>
+      <h2>Evaluation Sequence &amp; 8-Table Database Design</h2>
+      <p class="lead">
+        Proposal generation (<code>POST /answers</code>) and human confirmation (<code>PATCH /answers/{id}</code>) are deliberately separated into two atomic transactions so AI proposals and teacher decisions are both preserved.
+      </p>
+
+      <div class="grid-2">
+        <div class="diagram-box" style="margin-top:0;">
+          <h3 style="margin-bottom:10px;color:var(--teal);">Single-Answer Sequence Flow</h3>
+          <svg viewBox="0 0 540 360" xmlns="http://www.w3.org/2000/svg" style="min-width:480px;">
+            <g font-size="11.5" font-weight="700" text-anchor="middle" fill="#f8fafc">
+              <rect x="10" y="10" width="95" height="32" rx="7" fill="#1e3a5f"/><text x="57" y="30">Teacher App</text>
+              <rect x="145" y="10" width="95" height="32" rx="7" fill="#0f766e"/><text x="192" y="30">FastAPI</text>
+              <rect x="280" y="10" width="110" height="32" rx="7" fill="#7c2d12"/><text x="335" y="30">OpenCV+TrOCR</text>
+              <rect x="420" y="10" width="110" height="32" rx="7" fill="#1e293b" stroke="#38bdf8"/><text x="475" y="30">MiniLM+SQLite</text>
+            </g>
+            <g stroke="#475569" stroke-dasharray="4 4">
+              <line x1="57" y1="42" x2="57" y2="345"/>
+              <line x1="192" y1="42" x2="192" y2="345"/>
+              <line x1="335" y1="42" x2="335" y2="345"/>
+              <line x1="475" y1="42" x2="475" y2="345"/>
+            </g>
+            <g font-size="10.5" fill="#cbd5e1">
+              <line x1="57" y1="72" x2="190" y2="72" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowTeal)"/>
+              <text x="124" y="66" text-anchor="middle">1. POST /answers (cropped photo)</text>
+
+              <line x1="192" y1="108" x2="333" y2="108" stroke="#f97316" stroke-width="2" marker-end="url(#arrowTeal)"/>
+              <text x="263" y="102" text-anchor="middle">2. Blur/Blank · Deskew · Otsu · OCR</text>
+
+              <line x1="335" y1="140" x2="194" y2="140" stroke="#f97316" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+              <text x="263" y="134" text-anchor="middle">3. raw_transcript + confidence (0.98)</text>
+
+              <line x1="192" y1="176" x2="473" y2="176" stroke="#14b8a6" stroke-width="2" marker-end="url(#arrowTeal)"/>
+              <text x="333" y="170" text-anchor="middle">4. Cosine match + distractor check + save</text>
+
+              <line x1="192" y1="216" x2="59" y2="216" stroke="#22c55e" stroke-width="2" marker-end="url(#arrowTeal)"/>
+              <text x="125" y="210" text-anchor="middle" fill="#86efac">5. 201 Proposed Mark + PointMatches</text>
+
+              <line x1="57" y1="266" x2="190" y2="266" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrowTeal)"/>
+              <text x="124" y="260" text-anchor="middle">6. PATCH /answers/{id} (Accept / Override)</text>
+
+              <line x1="192" y1="296" x2="473" y2="296" stroke="#a78bfa" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+              <text x="333" y="290" text-anchor="middle">7. Save final_mark (keep proposed_mark)</text>
+
+              <line x1="192" y1="328" x2="59" y2="328" stroke="#22c55e" stroke-width="2" marker-end="url(#arrowTeal)"/>
+              <text x="125" y="322" text-anchor="middle" fill="#86efac">8. Confirmed → Included in CSV Export</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="card">
+          <h3>Where Every Piece of Data Lives (Server vs. Phone)</h3>
+          <table>
+            <thead><tr><th>Data / State</th><th>Location</th><th>Storage Engine</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Teacher Code &amp; Passcode</strong></td><td>Mac Server</td><td>SQLite <code>teachers</code> (salted <code>bcrypt</code> hash; no plaintext)</td></tr>
+              <tr><td><strong>Login Sessions</strong></td><td>Mac + Phone</td><td>Server SQLite <code>sessions</code> (SHA-256) + Android Keystore</td></tr>
+              <tr><td><strong>Subjects, Exams, Students, Questions</strong></td><td>Mac + Phone Cache</td><td>Server SQLite + read-only phone <code>SharedPreferences</code> cache</td></tr>
+              <tr><td><strong>Rubric Concepts &amp; Distractors</strong></td><td>Mac Server</td><td>SQLite <code>rubric_points</code> + <code>parent_point_id</code> + 1536-B MiniLM vector blob</td></tr>
+              <tr><td><strong>Photos, Raw/Edited OCR, Marks &amp; Evidence</strong></td><td>Mac Server</td><td><code>server/data/images/</code> + SQLite <code>answers</code> &amp; <code>point_matches</code></td></tr>
+              <tr><td><strong>Offline Pending Uploads</strong></td><td>Android Phone</td><td><code>offline_queue/queue.json</code> + local copied photos</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 6: TOOLS, SAFEGUARDS & RESEARCH FINDINGS ==================== -->
+    <section class="slide" id="s6">
+      <span class="eyebrow">Implementation Stack &amp; Reliability</span>
+      <h2>100% Open-Source Toolchain &amp; 8 Failure Safeguards</h2>
+
+      <div class="grid-2" style="margin-top:16px;">
+        <div class="card">
+          <h3>Open-Source Tools &amp; Licences (₹0 Total Cost)</h3>
+          <table>
+            <thead><tr><th>Component</th><th>Role in Smart Evaluator</th><th>Licence</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Flutter 3.50 &amp; Dart</strong></td><td>10-screen Android mobile app</td><td>BSD-3-Clause</td></tr>
+              <tr><td><strong>uCrop (image_cropper)</strong></td><td>Manual answer region crop (Android 15 fixed)</td><td>Apache-2.0</td></tr>
+              <tr><td><strong>Python 3.11 + FastAPI + Uvicorn</strong></td><td>Local REST evaluation server</td><td>PSF / MIT / BSD</td></tr>
+              <tr><td><strong>OpenCV (headless)</strong></td><td>Blur/blank gates, deskew, Otsu, line projection</td><td>Apache-2.0</td></tr>
+              <tr><td><strong>TrOCR (Transformers + PyTorch MPS)</strong></td><td>Handwritten English line recognition</td><td>MIT / Apache-2.0</td></tr>
+              <tr><td><strong>all-MiniLM-L6-v2 (SBERT)</strong></td><td>22M-param semantic concept matching</td><td>Apache-2.0</td></tr>
+              <tr><td><strong>SQLAlchemy 2 + SQLite WAL</strong></td><td>8-table relational store + vector cache</td><td>MIT / Public Domain</td></tr>
+              <tr><td><strong>bcrypt</strong></td><td>Salted teacher passcode hashing (12 rounds)</td><td>Apache-2.0</td></tr>
+              <tr><td><strong>OpenJDK 17 + Android CLI SDK</strong></td><td>Headless Gradle APK build (no Android Studio)</td><td>GPL-2.0-CE / Free SDK</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h3>Zero Silent Wrong Marks (Table 8 Detectors)</h3>
+          <table>
+            <thead><tr><th>Failure Condition</th><th>Detector</th><th>System Action</th></tr></thead>
+            <tbody>
+              <tr><td>Blurred / dark photo</td><td>Laplacian var &lt; <code>60.0</code></td><td>HTTP <code>422</code> → Retake alert</td></tr>
+              <tr><td>Blank answer sheet</td><td>FG pixel ratio &lt; <code>0.008</code></td><td>Award <code>0</code>, flag <code>blank_answer</code></td></tr>
+              <tr><td>Line split implausible</td><td>Lines <code>0</code> or <code>&gt; 25</code></td><td>OCR full crop + flag</td></tr>
+              <tr><td>OCR uncertain</td><td>Mean token prob &lt; <code>0.55</code></td><td>Flag + auto-expand transcript</td></tr>
+              <tr><td>Near decision threshold</td><td>Within <code>±0.05</code> of 0.45/0.65</td><td>Flag <code>near_threshold</code> for teacher</td></tr>
+              <tr><td>Opposite statement</td><td><code>d_sim &gt; raw_sim</code></td><td>Award <code>0</code> + show distractor text</td></tr>
+              <tr><td>Rubric exceeds max</td><td>Sum &gt; <code>max_marks</code></td><td>Cap total + warn in rubric UI</td></tr>
+              <tr><td>Server unreachable</td><td>Socket / HTTP timeout</td><td>Save to phone offline queue</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:20px;">
+        <h3>Key Empirical Findings Discovered During Phase-II Testing (Great Viva Talking Points!)</h3>
+        <ul class="feature-list">
+          <li><strong>1. Space-Joining Wrapped OCR Lines:</strong> Handwritten sentences wrap mid-phrase across lines (e.g. <code>"from low to high solute\nconcentration"</code>). Joining TrOCR line outputs with spaces instead of hard newlines prevented mid-phrase splits and eliminated false distractor ties.</li>
+          <li><strong>2. Phrase-Boundary Splitting Beats Sliding Windows:</strong> Whole-sentence embeddings diluted 3-concept answers (<code>0.44–0.49</code>), while fixed word windows accidentally chopped <code>"from high"</code> off <code>"from high to low solute concentration"</code>! Splitting on conjunctions and leading prepositions (<code>across</code>, <code>through</code>, <code>from</code>, <code>during</code>) isolates clean 4–6 span clauses while keeping directional phrases intact.</li>
+          <li><strong>3. Narrow Directional Cosine Margin (<code>0.0029</code>):</strong> On <code>all-MiniLM-L6-v2</code>, <em>"from low to high solute concentration"</em> vs <em>"from high to low solute concentration"</em> differ by just <code>0.0029</code> cosine similarity — proving why clause isolation + explicit teacher distractors are critical.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 7: FOLDER STRUCTURE, SERVER/APP INTERNALS & RUNBOOK ==================== -->
+    <section class="slide" id="s7">
+      <span class="eyebrow">Self-Contained Repository &amp; Operations Guide</span>
+      <h2>Complete Folder Structure, Server/App Lifecycle &amp; Runbook</h2>
+      <p class="lead">
+        Everything required to clone, bootstrap, run offline, test, and present lives inside <code>/Users/subash/Documents/Projeccts/smart-evaluator/</code>.
+      </p>
+
+      <div class="grid-2">
+        <div>
+          <h3>Self-Contained Repository Tree</h3>
+          <pre class="code-block"><span class="hl-dir">smart-evaluator/</span>
+├── <span class="hl-file">README.md</span>                          <span class="hl-cmt"># Master setup, server, app &amp; GitHub guide</span>
+├── <span class="hl-file">.gitignore</span>                         <span class="hl-cmt"># Excludes &gt;100MB caches/APKs for GitHub push</span>
+├── <span class="hl-dir">scripts/</span>
+│   ├── <span class="hl-file">bootstrap_macos.sh</span>             <span class="hl-cmt"># 1-cmd install: Brew, Py3.11, JDK, Flutter, Models, APK</span>
+│   └── <span class="hl-file">install_to_phone.sh</span>            <span class="hl-cmt"># 1-cmd USB APK install + adb reverse + sample push</span>
+├── <span class="hl-dir">releases/</span>                          <span class="hl-cmt"># Local compiled APK (attach to GitHub Releases)</span>
+│   └── <span class="hl-file">SmartEvaluator-v1.0-release.apk</span>
+├── <span class="hl-dir">docs/</span>
+│   ├── <span class="hl-dir">presentation/</span>
+│   │   └── <span class="hl-file">SmartEvaluator_Presentation.html</span> <span class="hl-cmt"># This offline interactive presentation</span>
+│   ├── <span class="hl-dir">phase1_reference/</span>              <span class="hl-cmt"># Original Phase-I DOCX &amp; PPTX reports</span>
+│   ├── <span class="hl-dir">calibration/</span>                   <span class="hl-cmt"># Teacher ground-truth CSV template</span>
+│   └── <span class="hl-dir">sdlc/</span>                          <span class="hl-cmt"># 00_plan .. 05_deployment_runbook.md</span>
+├── <span class="hl-dir">server/</span>                            <span class="hl-cmt"># FastAPI + OpenCV + TrOCR + MiniLM + SQLite</span>
+│   ├── <span class="hl-file">requirements.txt</span>
+│   ├── <span class="hl-dir">models_cache/</span>                  <span class="hl-cmt"># Self-contained offline HF models (558 MB)</span>
+│   ├── <span class="hl-dir">data/</span>                          <span class="hl-cmt"># smart_evaluator.db + answer images/</span>
+│   ├── <span class="hl-dir">demo_samples/</span>                  <span class="hl-cmt"># osmosis_correct_3of3 &amp; opposite_2of3 PNGs</span>
+│   ├── <span class="hl-dir">app/</span>
+│   │   ├── <span class="hl-file">main.py, config.py, db.py, models.py, schemas.py, security.py</span>
+│   │   ├── <span class="hl-dir">routers/</span>                   <span class="hl-cmt"># auth.py, exams.py, rubrics.py, answers.py</span>
+│   │   └── <span class="hl-dir">services/</span>                  <span class="hl-cmt"># preprocessing.py, ocr.py, evaluator.py, exporter.py</span>
+│   ├── <span class="hl-dir">scripts/</span>                       <span class="hl-cmt"># start_server.sh, seed_demo.py, download_models.py</span>
+│   └── <span class="hl-dir">tests/</span>                         <span class="hl-cmt"># 28 pytest unit &amp; integration tests</span>
+└── <span class="hl-dir">mobile/</span>                            <span class="hl-cmt"># Flutter Android Application (Zero Android Studio)</span>
+    ├── <span class="hl-file">pubspec.yaml</span>
+    ├── <span class="hl-dir">android/</span>                       <span class="hl-cmt"># Android 15 UcropTheme, permissions, -Xmx2G Gradle</span>
+    ├── <span class="hl-dir">lib/</span>
+    │   ├── <span class="hl-file">main.dart</span>
+    │   ├── <span class="hl-dir">models/</span>                    <span class="hl-cmt"># Typed JSON models</span>
+    │   ├── <span class="hl-dir">services/</span>                  <span class="hl-cmt"># api_client, storage_service, offline_queue_service</span>
+    │   ├── <span class="hl-dir">state/</span>                     <span class="hl-cmt"># app_state.dart (ChangeNotifier + auto-sync)</span>
+    │   └── <span class="hl-dir">screens/</span>                   <span class="hl-cmt"># All 10 teacher workflow screens</span>
+    └── <span class="hl-dir">test/</span>                          <span class="hl-cmt"># 10 Dart unit tests</span></pre>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:16px;">
+          <div class="card">
+            <h3>Start the Server &amp; What It Does Internally</h3>
+            <pre class="code-block"><span class="hl-cmd">cd /Users/subash/Documents/Projeccts/smart-evaluator/server</span>
+<span class="hl-cmd">./scripts/start_server.sh</span></pre>
+            <ul class="feature-list">
+              <li>Activates <code>server/.venv</code> &amp; sets <code>HF_HOME=server/models_cache</code> with <code>HF_HUB_OFFLINE=1</code> (zero internet calls).</li>
+              <li>Auto-seeds <code>smart_evaluator.db</code> (<code>TEACHER01</code> / <code>smart1234</code>, Osmosis &amp; Newton rubrics) if first run.</li>
+              <li>Warms up <code>TrOCR</code> and <code>all-MiniLM-L6-v2</code> onto Apple Silicon <code>mps</code> GPU once at startup (~2.9 s).</li>
+              <li>Prints Mac Wi-Fi LAN IP &amp; listens on <code>0.0.0.0:8000</code> for USB or Wi-Fi requests.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <h3>Install / Launch the App &amp; Push to GitHub</h3>
+            <pre class="code-block"><span class="hl-cmt"># Install APK via USB + tunnel port 8000 + push demo PNGs:</span>
+<span class="hl-cmd">./scripts/install_to_phone.sh</span>
+
+<span class="hl-cmt"># Push clean repo to your GitHub account:</span>
+<span class="hl-cmd">git remote add origin https://github.com/&lt;your-username&gt;/smart-evaluator.git</span>
+<span class="hl-cmd">git push -u origin main</span>
+
+<span class="hl-cmt"># After cloning on any new Mac in the future (1 command):</span>
+<span class="hl-cmd">./scripts/bootstrap_macos.sh</span></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Slide Deck Mode Footer -->
+  <footer class="deck-footer">
+    <div style="font-size:0.85rem;color:var(--muted);">
+      Use <strong>← / →</strong> arrow keys to switch slides · Press <strong>Esc</strong> to exit Slide Mode
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button class="btn" onclick="stepSlide(-1)">← Previous</button>
+      <span id="slideCounter" style="font-weight:700;font-size:0.88rem;min-width:64px;text-align:center;">1 / 7</span>
+      <button class="btn btn-primary" onclick="stepSlide(1)">Next →</button>
+    </div>
+  </footer>
+
+  <script>
+    // Interactive 10-Screen Data & Phone Mockups
+    const SCREENS = [
+      {
+        title: "Login & Server Link",
+        file: "lib/screens/login_screen.dart",
+        endpoint: "GET /api/v1/health · POST /api/v1/auth/login",
+        summary: "Minimal classroom login with live server reachability check and expandable Server URL settings supporting both USB (127.0.0.1:8000) and offline Wi-Fi hotspot IPs.",
+        features: [
+          "Live green/red badge ('Server connected · mps') polling /health with 4s timeout",
+          "Passcode verified against salted bcrypt hash on server; opaque token saved to Android Keystore",
+          "Offline session persistence: an already-logged-in teacher can open the app and capture photos even when the server is unreachable"
+        ],
+        html: `
+          <div class="phone-appbar"><span>Smart Evaluator</span><span style="font-size:0.72rem;opacity:0.8;">v1.0</span></div>
+          <div class="phone-body" style="justify-content:center;">
+            <div class="p-card" style="padding:16px;">
+              <div style="font-weight:800;font-size:1.02rem;color:#1a2b3c;margin-bottom:2px;">Teacher Sign In</div>
+              <div class="p-muted" style="margin-bottom:12px;">Rubric-based handwritten answer evaluation</div>
+              <div style="font-weight:600;font-size:0.75rem;">Teacher Code</div>
+              <div class="p-input">TEACHER01</div>
+              <div style="font-weight:600;font-size:0.75rem;margin-top:9px;">Passcode</div>
+              <div class="p-input">•••••••••</div>
+              <div class="p-btn" style="margin-top:14px;">Sign In</div>
+            </div>
+            <div class="p-card">
+              <div class="p-row"><span style="font-weight:700;font-size:0.76rem;">Server Endpoint</span><span style="color:#0f766e;font-weight:700;font-size:0.72rem;">USB / LAN</span></div>
+              <div class="p-input" style="font-family:monospace;font-size:0.73rem;">http://127.0.0.1:8000</div>
+              <div style="margin-top:8px;display:flex;align-items:center;gap:6px;color:#15803d;font-weight:700;font-size:0.75rem;">
+                <span style="width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;"></span>
+                Server connected · TrOCR + MiniLM ready (mps)
+              </div>
+            </div>
+          </div>`
+      },
+      {
+        title: "Exams Dashboard",
+        file: "lib/screens/exams_screen.dart",
+        endpoint: "GET /api/v1/exams · POST /api/v1/exams",
+        summary: "Central home listing all examinations created by the logged-in teacher with progress counters and a top-bar badge for locally queued offline photos.",
+        features: [
+          "Shows Subject, Exam Title, Date, Question count, Student count, and Confirmed/Total graded answers",
+          "Top-bar Offline Queue button displays amber badge count whenever offline captures await upload",
+          "Caches exam list locally in SharedPreferences so offline capture continues seamlessly"
+        ],
+        html: `
+          <div class="phone-appbar"><span>Examinations</span><span>⟳ &nbsp; ☁ 0 &nbsp; ⎋</span></div>
+          <div class="phone-body">
+            <div style="background:#dcfce7;color:#166534;padding:7px 10px;border-radius:8px;font-size:0.73rem;font-weight:700;">
+              ● Local Server Connected (http://127.0.0.1:8000)
+            </div>
+            <div class="p-card">
+              <div class="p-row"><span style="font-size:0.7rem;font-weight:800;color:#0f766e;">BIOLOGY</span><span class="p-muted">2026-12-20</span></div>
+              <div style="font-weight:800;font-size:0.95rem;margin:3px 0 8px;">Unit Test 1</div>
+              <div class="p-row" style="font-size:0.74rem;color:#475569;">
+                <span>2 Questions</span><span>3 Students</span><span style="color:#0f766e;font-weight:700;">2 Confirmed</span>
+              </div>
+            </div>
+            <div class="p-card" style="opacity:0.85;">
+              <div class="p-row"><span style="font-size:0.7rem;font-weight:800;color:#0f766e;">PHYSICS</span><span class="p-muted">2026-12-18</span></div>
+              <div style="font-weight:800;font-size:0.95rem;margin:3px 0 8px;">Mid-Term Descriptive</div>
+              <div class="p-row" style="font-size:0.74rem;color:#475569;">
+                <span>5 Questions</span><span>60 Students</span><span>18 Confirmed</span>
+              </div>
+            </div>
+            <div style="margin-top:auto;align-self:flex-end;" class="p-btn">+ New Exam</div>
+          </div>`
+      },
+      {
+        title: "Exam Hub (4-Tab Workspace)",
+        file: "lib/screens/exam_hub_screen.dart",
+        endpoint: "Coordinates Capture, Questions, Students & Results tabs",
+        summary: "Single-tap bottom-navigation workspace inside an exam so a teacher can switch between capturing scripts, tweaking rubrics, managing students, and exporting CSV without back-stack clutter.",
+        features: [
+          "4 persistent tabs: Capture · Questions · Students · Results",
+          "Live offline queue indicator in the top bar with 1-tap jump to Queue retry manager",
+          "Designed for one-handed operation while turning physical answer pages with the other hand"
+        ],
+        html: `
+          <div class="phone-appbar"><span>← Biology · Unit Test 1</span><span>☁ Queue</span></div>
+          <div class="phone-body">
+            <div class="p-card" style="background:#1a2b3c;color:#fff;">
+              <div style="font-size:0.72rem;opacity:0.8;">ACTIVE EXAM WORKSPACE</div>
+              <div style="font-weight:800;font-size:0.96rem;margin-top:2px;">Biology — Unit Test 1</div>
+              <div style="font-size:0.74rem;color:#5eead4;margin-top:4px;">Q1 Define osmosis (3m) · Q2 Newton's 2nd Law (2m)</div>
+            </div>
+            <div class="p-card">
+              <div style="font-weight:700;">Quick Teacher Workflow</div>
+              <div class="p-muted" style="margin-top:4px;">1. Define Questions &amp; Concept Rubric (+ Distractors)</div>
+              <div class="p-muted">2. Select Student &amp; Question in Capture tab</div>
+              <div class="p-muted">3. Photograph &amp; Crop → Confirm Proposal in 1 tap</div>
+              <div class="p-muted">4. Export Consolidated Register as CSV</div>
+            </div>
+          </div>
+          <div class="phone-bottomnav">
+            <div class="active-nav">📷<br/>Capture</div>
+            <div>📝<br/>Questions</div>
+            <div>👥<br/>Students</div>
+            <div>📊<br/>Results</div>
+          </div>`
+      },
+      {
+        title: "Students Roster",
+        file: "lib/screens/students_screen.dart",
+        endpoint: "GET / POST /exams/{id}/students · DELETE /students/{id}",
+        summary: "Manages the student roll numbers and names enrolled in the examination, with instant local search filtering.",
+        features: [
+          "Roll number uniqueness check per exam",
+          "Instant search by roll number or student name for large 60-student sections",
+          "Automatically cached on phone so offline photo capture still binds to the exact student"
+        ],
+        html: `
+          <div class="phone-appbar"><span>← Students (3)</span><span>+ Add</span></div>
+          <div class="phone-body">
+            <div class="p-input" style="background:#fff;">🔍 Search roll no or student name...</div>
+            <div class="p-card p-row"><div><strong>Roll 17</strong> · Ananya R</div><span class="p-muted">2 graded</span></div>
+            <div class="p-card p-row"><div><strong>Roll 18</strong> · Karthik S</div><span class="p-muted">1 graded</span></div>
+            <div class="p-card p-row"><div><strong>Roll 19</strong> · Meera V</div><span class="p-muted">0 graded</span></div>
+          </div>
+          <div class="phone-bottomnav">
+            <div>📷<br/>Capture</div><div>📝<br/>Questions</div><div class="active-nav">👥<br/>Students</div><div>📊<br/>Results</div>
+          </div>`
+      },
+      {
+        title: "Questions & Rubric Readiness",
+        file: "lib/screens/questions_screen.dart",
+        endpoint: "GET / POST /exams/{id}/questions",
+        summary: "Lists every descriptive question in the exam with its maximum mark, rubric point count, distractor count, and consistency warning badge.",
+        features: [
+          "Shows live badge: green ('Rubric Ready · 3/3m + 1 distractor') or amber ('Exceeds Max' / 'No Rubric')",
+          "1-tap shortcut into Rubric Editor or straight into Capture for that question",
+          "Supports fractional and integer maximum marks"
+        ],
+        html: `
+          <div class="phone-appbar"><span>← Questions (2)</span><span>+ Add</span></div>
+          <div class="phone-body">
+            <div class="p-card">
+              <div class="p-row"><strong>Q1 · Define osmosis</strong><span style="font-weight:800;color:#0f766e;">3 marks</span></div>
+              <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">
+                <span style="background:#dcfce7;color:#166534;padding:2px 7px;border-radius:99px;font-size:0.69rem;font-weight:700;">✓ 3 concepts (3.0m)</span>
+                <span style="background:#fee2e2;color:#991b1b;padding:2px 7px;border-radius:99px;font-size:0.69rem;font-weight:700;">1 distractor</span>
+              </div>
+              <div class="p-row" style="margin-top:9px;">
+                <span style="color:#0f766e;font-weight:700;font-size:0.75rem;">Edit Rubric →</span>
+                <span style="color:#1a2b3c;font-weight:700;font-size:0.75rem;">Capture Q1 →</span>
+              </div>
+            </div>
+            <div class="p-card">
+              <div class="p-row"><strong>Q2 · State Newton's 2nd law</strong><span style="font-weight:800;color:#0f766e;">2 marks</span></div>
+              <div style="margin-top:6px;display:flex;gap:6px;">
+                <span style="background:#dcfce7;color:#166534;padding:2px 7px;border-radius:99px;font-size:0.69rem;font-weight:700;">✓ 2 concepts (2.0m)</span>
+                <span style="background:#fee2e2;color:#991b1b;padding:2px 7px;border-radius:99px;font-size:0.69rem;font-weight:700;">1 distractor</span>
+              </div>
+            </div>
+          </div>`
+      },
+      {
+        title: "Rubric & Distractor Editor",
+        file: "lib/screens/rubric_editor_screen.dart",
+        endpoint: "GET / POST /questions/{id}/rubric · PATCH / DELETE /rubric/{id}",
+        summary: "Expresses the marking scheme as atomic expected concepts (instead of a rigid model paragraph) plus linked 0-mark distractor misconceptions.",
+        features: [
+          "Pre-computes and caches the 384-d MiniLM embedding vector in SQLite the instant a rubric point is saved",
+          "Links each distractor to a specific parent concept (parent_point_id) or globally to the question",
+          "Optional keyword hints (+0.02 tie-breaker only after distractor check passes) & live over-max warning banner"
+        ],
+        html: `
+          <div class="phone-appbar"><span>← Q1 · Define osmosis</span><span>3.0 / 3.0m</span></div>
+          <div class="phone-body">
+            <div class="p-card">
+              <div class="p-row"><strong>1. Movement of water or solvent</strong><span style="font-weight:800;color:#0f766e;">1m</span></div>
+              <div class="p-muted">Keywords: water, solvent</div>
+            </div>
+            <div class="p-card">
+              <div class="p-row"><strong>2. Through a semi-permeable membrane</strong><span style="font-weight:800;color:#0f766e;">1m</span></div>
+              <div class="p-muted">Keywords: membrane, semi-permeable</div>
+            </div>
+            <div class="p-card">
+              <div class="p-row"><strong>3. From low to high solute concentration</strong><span style="font-weight:800;color:#0f766e;">1m</span></div>
+              <div style="margin-top:7px;padding:7px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;font-size:0.73rem;color:#991b1b;">
+                <strong>🛡 DISTRACTOR (0m):</strong> "From high to low solute concentration"
+              </div>
+            </div>
+            <div class="p-btn p-btn-navy">+ Add Rubric Point / Distractor</div>
+          </div>`
+      },
+      {
+        title: "Capture & Manual Crop (uCrop)",
+        file: "lib/screens/capture_screen.dart",
+        endpoint: "POST /api/v1/answers (multipart/form-data)",
+        summary: "Selects student & question, acquires photo from rear Camera or Gallery, launches Android 15 safe free-aspect uCrop, and submits for evaluation.",
+        features: [
+          "Android 15 UcropTheme fix prevents status-bar and punch-hole cutout overlap on modern phones",
+          "Distinguishes HTTP 422 blur_rejected (prompts immediate retake) from network timeout (auto-saves to Offline Queue!)",
+          "Re-crop button lets teacher tighten crop around a single answer region anytime before upload"
+        ],
+        html: `
+          <div class="phone-appbar"><span>Crop Answer Area</span><span>✕ &nbsp;&nbsp; ✔</span></div>
+          <div class="phone-body">
+            <div class="p-card">
+              <div class="p-row"><span class="p-muted">Student</span><strong>Roll 17 · Ananya R</strong></div>
+              <div class="p-row" style="margin-top:4px;"><span class="p-muted">Question</span><strong>Q1 · Define osmosis (3m)</strong></div>
+            </div>
+            <div class="p-card" style="border:2px dashed #0f766e;background:#f8fafc;text-align:center;padding:18px 10px;">
+              <div style="font-family:'Bradley Hand',cursive,serif;font-size:0.95rem;color:#1e293b;line-height:1.45;">
+                "Water moves across a semi-permeable<br/>membrane from low to high solute<br/>concentration during osmosis."
+              </div>
+              <div class="p-muted" style="margin-top:8px;">Cropped single-answer region ready</div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div class="p-btn p-btn-outline">📷 Camera</div>
+              <div class="p-btn p-btn-outline">🖼 Gallery</div>
+            </div>
+            <div class="p-btn">✨ Evaluate Answer</div>
+          </div>`
+      },
+      {
+        title: "Review, Evidence & Override",
+        file: "lib/screens/review_screen.dart",
+        endpoint: "PATCH /api/v1/answers/{id} · GET /answers/{id}/image",
+        summary: "The core explainability screen: shows proposed mark, matched student span & cosine score per rubric point, warning flags, editable transcript, and 1-tap Accept or Override.",
+        features: [
+          "Confirming a correct proposal takes 1 tap ('Accept'), meeting NFR Usability (<= 2 taps)",
+          "Any Table 8 flag opens the warning banner & transcript expanded automatically so no error goes unnoticed",
+          "Editing OCR text writes to corrected_transcript and re-evaluates while leaving raw_transcript untouched"
+        ],
+        html: `
+          <div class="phone-appbar"><span>← Review · Roll 17 · Q1</span><span style="color:#4ade80;">98% OCR</span></div>
+          <div class="phone-body">
+            <div class="p-card" style="background:#1a2b3c;color:#fff;text-align:center;">
+              <div style="font-size:0.7rem;color:#5eead4;font-weight:700;">PROPOSED MARK</div>
+              <div style="font-size:1.55rem;font-weight:900;">3.0 / 3.0 marks</div>
+            </div>
+            <div class="p-card">
+              <div class="p-row"><strong>Movement of water</strong><span style="color:#15803d;font-weight:800;">1 / 1</span></div>
+              <div class="p-muted"><em>"Water moves"</em> · Cosine 0.72</div>
+              <div class="p-bar"><span style="width:72%;"></span></div>
+            </div>
+            <div class="p-card">
+              <div class="p-row"><strong>Semi-permeable membrane</strong><span style="color:#15803d;font-weight:800;">1 / 1</span></div>
+              <div class="p-muted"><em>"across a semi-permeable membrane"</em> · Cosine 0.94</div>
+              <div class="p-bar"><span style="width:94%;"></span></div>
+            </div>
+            <div class="p-card">
+              <div class="p-row"><strong>Low to high solute conc.</strong><span style="color:#15803d;font-weight:800;">1 / 1</span></div>
+              <div class="p-muted"><em>"from low to high solute concentration"</em> · 1.00</div>
+              <div class="p-bar"><span style="width:100%;"></span></div>
+            </div>
+            <div class="p-card p-row" style="padding:8px 11px;"><span>📄 Edit Transcript / View Photo</span><span>▾</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:8px;margin-top:auto;">
+              <div class="p-btn p-btn-outline">✎ Override</div>
+              <div class="p-btn">✓ Accept (1 Tap)</div>
+            </div>
+          </div>`
+      },
+      {
+        title: "Offline Queue Manager (FR-11)",
+        file: "lib/screens/queue_screen.dart",
+        endpoint: "Auto-syncs to POST /api/v1/answers when server reconnects",
+        summary: "Guarantees classroom photo capture never stops if Wi-Fi drops or the teacher photographs papers away from their laptop.",
+        features: [
+          "Copies cropped image into <appDocs>/offline_queue/images/ + persists metadata in queue.json",
+          "Automatically retries queued items when /health turns green, or via manual 'Retry All'",
+          "Marks blurry 422 items as rejected rather than retrying in an infinite loop"
+        ],
+        html: `
+          <div class="phone-appbar"><span>← Offline Queue (2)</span><span>Retry All</span></div>
+          <div class="phone-body">
+            <div style="background:#fef3c7;color:#92400e;padding:8px 10px;border-radius:8px;font-size:0.73rem;font-weight:700;">
+              ⚡ Stored safely on phone. Will auto-evaluate when server is reachable.
+            </div>
+            <div class="p-card">
+              <div class="p-row"><strong>Roll 18 · Karthik S</strong><span style="color:#b45309;font-weight:700;font-size:0.72rem;">Queued</span></div>
+              <div class="p-muted">Q1 · Define osmosis · 1 attempt (timeout)</div>
+            </div>
+            <div class="p-card">
+              <div class="p-row"><strong>Roll 19 · Meera V</strong><span style="color:#b45309;font-weight:700;font-size:0.72rem;">Queued</span></div>
+              <div class="p-muted">Q2 · Newton's 2nd law · Waiting for Wi-Fi</div>
+            </div>
+          </div>`
+      },
+      {
+        title: "Results Register & CSV Export",
+        file: "lib/screens/results_screen.dart",
+        endpoint: "GET /exams/{id}/results · GET /exams/{id}/export",
+        summary: "Consolidates only teacher-confirmed and teacher-overridden marks per student and shares an RFC-4180 CSV mark register in 1 tap.",
+        features: [
+          "Unconfirmed AI proposals are never counted in final totals — preserving teacher authority",
+          "Tracks pending review count and override count per student for auditability",
+          "Exports standard CSV (roll_no, name, total_confirmed_marks, max_marks, confirmed, pending, overridden)"
+        ],
+        html: `
+          <div class="phone-appbar"><span>← Results · Unit Test 1</span><span>⬇ CSV</span></div>
+          <div class="phone-body">
+            <div class="p-card p-row">
+              <div><strong>Roll 17 · Ananya R</strong><div class="p-muted">2 confirmed · 0 pending</div></div>
+              <div style="font-weight:900;color:#0f766e;font-size:1rem;">5.0 / 5.0</div>
+            </div>
+            <div class="p-card p-row">
+              <div><strong>Roll 18 · Karthik S</strong><div class="p-muted">1 overridden (distractor) · 1 confirmed</div></div>
+              <div style="font-weight:900;color:#0f766e;font-size:1rem;">4.0 / 5.0</div>
+            </div>
+            <div class="p-card p-row">
+              <div><strong>Roll 19 · Meera V</strong><div class="p-muted">0 confirmed · 1 pending review</div></div>
+              <div style="font-weight:800;color:#64748b;font-size:1rem;">0.0 / 5.0</div>
+            </div>
+            <div class="p-btn" style="margin-top:auto;">📤 Export &amp; Share CSV Register</div>
+          </div>`
+      }
+    ];
+
+    let activeScreen = 0;
+    function renderScreenExplorer(idx) {
+      activeScreen = idx;
+      const tabsEl = document.getElementById("screenTabs");
+      tabsEl.innerHTML = SCREENS.map((s, i) => `
+        <button class="screen-tab ${i === idx ? 'active' : ''}" onclick="renderScreenExplorer(${i})">
+          <span class="step-pill">${i + 1}</span>
+          <span>${s.title}</span>
+        </button>
+      `).join("");
+
+      const s = SCREENS[idx];
+      document.getElementById("phoneViewport").innerHTML = `
+        <div class="phone-frame">
+          <div class="phone-status"><span>09:41</span><span class="punch-hole"></span><span>Wi-Fi · 100%</span></div>
+          ${s.html}
+        </div>
+      `;
+
+      document.getElementById("screenDetails").innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <span class="badge b-blue">Screen ${idx + 1} of ${SCREENS.length}</span>
+          <code style="font-size:0.78rem;color:var(--teal);">${s.file}</code>
+        </div>
+        <h3 style="font-size:1.35rem;margin-bottom:8px;">${s.title}</h3>
+        <p style="color:var(--muted);font-size:0.93rem;margin-bottom:14px;">${s.summary}</p>
+        <div style="padding:10px 12px;border-radius:10px;background:var(--bg-alt);border:1px solid var(--border);font-size:0.8rem;margin-bottom:14px;">
+          <strong style="color:var(--teal);">REST Interaction:</strong> <code>${s.endpoint}</code>
+        </div>
+        <h4 style="font-size:0.85rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--teal);">Key Features &amp; Demo Points</h4>
+        <ul class="feature-list">
+          ${s.features.map(f => `<li>${f}</li>`).join("")}
+        </ul>
+      `;
+    }
+
+    // Theme & Slide Deck Controls
+    function toggleTheme() {
+      const html = document.documentElement;
+      const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      html.setAttribute("data-theme", next);
+      document.getElementById("themeBtn").textContent = next === "dark" ? "☀ Light Mode" : "🌙 Dark Mode";
+    }
+
+    let deckMode = false;
+    let currentSlide = 0;
+    const slides = () => Array.from(document.querySelectorAll("section.slide"));
+
+    function updateSlideView() {
+      const all = slides();
+      all.forEach((el, i) => el.classList.toggle("active-slide", i === currentSlide));
+      document.getElementById("slideCounter").textContent = `${currentSlide + 1} / ${all.length}`;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function toggleDeckMode() {
+      deckMode = !deckMode;
+      document.body.classList.toggle("deck-mode", deckMode);
+      document.getElementById("deckBtn").textContent = deckMode ? "☰ Scroll All" : "▶ Slide Mode";
+      if (deckMode) updateSlideView();
+    }
+
+    function stepSlide(delta) {
+      const all = slides();
+      currentSlide = (currentSlide + delta + all.length) % all.length;
+      updateSlideView();
+    }
+
+    function jumpSlide(idx) {
+      currentSlide = idx;
+      if (deckMode) updateSlideView();
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (!deckMode) return;
+      if (e.key === "ArrowRight" || e.key === "PageDown") stepSlide(1);
+      if (e.key === "ArrowLeft" || e.key === "PageUp") stepSlide(-1);
+      if (e.key === "Escape") toggleDeckMode();
+    });
+
+    renderScreenExplorer(0);
+  </script>
+</body>
+</html>

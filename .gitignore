@@ -4,6 +4,8 @@ server/__pycache__/
 **/__pycache__/
 *.py[cod]
 server/data/
+server/models_cache/
+releases/*.apk
 *.db
 *.sqlite
 *.sqlite3
@@ -17,6 +19,7 @@ mobile/build/
 mobile/.flutter-plugins
 mobile/.flutter-plugins-dependencies
 mobile/android/.gradle/
+mobile/android/.kotlin/
 mobile/android/local.properties
 mobile/android/app/debug/
 mobile/android/app/profile/

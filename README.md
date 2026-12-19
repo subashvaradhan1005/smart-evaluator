@@ -1,58 +1,187 @@
 # Smart Evaluator
 
-A rubric-based AI system for offline evaluation of handwritten descriptive answer sheets using a **Flutter Android app** and a **local FastAPI evaluation server** (OpenCV + TrOCR + `all-MiniLM-L6-v2` + SQLite).
+**A Rubric-Based Offline AI System for Automated Evaluation of Handwritten Descriptive Answer Sheets Using a Mobile Application**
 
 - **Authors:** Subash Varadhan (`231061201008`) & Sarath Kumar M (`231061201007`)
-- **Institution:** Dr. M.G.R. Educational and Research Institute (B.Tech CSE)
-- **Licence Cost:** ₹0 (100% open-source, no cloud APIs)
+- **Institution:** Dr. M.G.R. Educational and Research Institute — B.Tech Computer Science and Engineering
+- **Cost & Privacy:** ₹0 licence/cloud cost · 100% open-source · 100% offline local inference (`1.04 s` per 3-line answer)
+- **Visual Presentation Deck (100% Offline HTML):** [`docs/presentation/SmartEvaluator_Presentation.html`](docs/presentation/SmartEvaluator_Presentation.html) *(open in Safari/Chrome — includes Slide Mode `▶` + interactive 10-screen Phone UI Explorer)*
 
-## Architecture
+---
 
-- **Presentation Layer (`mobile/`):** Flutter Android app (8 screens: Login, Exams, Students, Questions, Rubric & Distractor Editor, Capture & Crop, Review & Evidence, Results/CSV + Offline Queue).
-- **Application Layer (`server/`):** Python 3.11 + FastAPI + Uvicorn running locally on the teacher's laptop over private Wi-Fi hotspot or USB (`adb reverse`).
-  - Image preprocessing: OpenCV (greyscale, deskew, Otsu thresholding, Laplacian blur check, foreground blank check, horizontal projection line split).
-  - Handwriting OCR: `microsoft/trocr-small-handwritten` (default; configurable via `TROCR_MODEL=microsoft/trocr-base-handwritten`), with automatic Apple Silicon MPS / CPU fallback.
-  - Semantic evaluation: `sentence-transformers/all-MiniLM-L6-v2` cosine similarity with teacher-declared **distractor rubric points** to reject opposite statements, plus `+0.02` keyword hint (never creates a match alone).
-- **Data Layer (`server/data/`):** SQLite via SQLAlchemy + local answer image file store.
+## 1. Self-Contained Repository Structure
 
-## Core Principles
+Everything required to understand, bootstrap, run offline, test, present, and deploy **Smart Evaluator** lives inside this single `smart-evaluator/` directory:
 
-1. **Teacher is the authority:** AI only proposes a mark; `proposed_mark` and `final_mark` are stored separately.
-2. **Every mark is explainable:** Every rubric point stores its matched span, cosine similarity, distractor link, and flag reason.
-3. **Content, not grammar:** Spelling, grammar, and OCR errors are never penalised.
-4. **Zero silent failures:** Blur, blank pages, implausible line counts, low OCR confidence, near-threshold scores (`±0.05`), distractor matches, over-max totals, and offline timeouts all raise visible flags.
+```text
+smart-evaluator/
+├── README.md                                     # Master setup, architecture, server, app & GitHub guide
+├── .gitignore                                    # Excludes >100 MB model/APK binaries so GitHub push succeeds
+├── scripts/
+│   ├── bootstrap_macos.sh                        # 1-command full setup on any fresh Mac after `git clone`
+│   └── install_to_phone.sh                       # 1-command USB APK install + port 8000 tunnel + sample push
+├── releases/                                     # Local compiled standalone APK (git-ignored; attach to GitHub Release)
+│   └── SmartEvaluator-v1.0-release.apk           # 52 MB Android 8+ / Android 15 release build
+├── docs/
+│   ├── presentation/
+│   │   └── SmartEvaluator_Presentation.html      # Interactive offline HTML slide deck & 10-screen UI simulator
+│   ├── phase1_reference/                         # Original Phase-I DOCX report & PPTX slides
+│   ├── calibration/
+│   │   └── sample_dataset_template.csv           # Teacher ground-truth template for CER & threshold calibration
+│   └── sdlc/
+│       ├── 00_implementation_plan.md             # Approved Phase-II implementation plan
+│       ├── 01_requirements_traceability.md       # FR-1..FR-11, NFRs, and Table 8 failure matrix
+│       ├── 02_architecture_and_adrs.md           # ADRs & Phase-I schema/algorithm gap fixes
+│       ├── 03_api_contract.md                    # Complete REST API specification
+│       ├── 04_test_plan_and_results.md           # 38/38 automated test results & empirical NLP/OCR findings
+│       └── 05_deployment_runbook.md              # Live classroom / viva presentation runbook
+├── server/                                       # Local Mac FastAPI + OpenCV + TrOCR + MiniLM + SQLite backend
+│   ├── requirements.txt                          # Python 3.11 dependencies
+│   ├── models_cache/                             # Self-contained offline Hugging Face cache (558 MB, git-ignored)
+│   ├── data/                                     # smart_evaluator.db + answer images/ (git-ignored runtime data)
+│   ├── demo_samples/                             # Ready-to-test 3/3 correct & 2/3 opposite answer PNGs
+│   ├── app/
+│   │   ├── main.py                               # FastAPI app factory, CORS, model warm-up lifespan, /health
+│   │   ├── config.py                             # Thresholds, model IDs, and paths via env vars
+│   │   ├── db.py                                 # SQLAlchemy 2.0 SQLite WAL engine & session management
+│   │   ├── models.py                             # 8 relational tables (teachers, sessions, exams, rubrics, etc.)
+│   │   ├── schemas.py                            # Pydantic v2 request/response schemas
+│   │   ├── security.py                           # Salted bcrypt passcode hashing + SHA-256 opaque bearer tokens
+│   │   ├── routers/
+│   │   │   ├── auth.py                           # Login, logout, current teacher session
+│   │   │   ├── exams.py                          # Exams, questions, students CRUD + results & CSV export
+│   │   │   ├── rubrics.py                        # Concept & distractor CRUD + cached MiniLM vector compute
+│   │   │   └── answers.py                        # Multipart photo upload, re-evaluation, accept & override
+│   │   └── services/
+│   │       ├── preprocessing.py                  # OpenCV blur/blank checks, deskew, Otsu, projection line split
+│   │       ├── ocr.py                            # TrOCR wrapper (Apple MPS GPU / CPU) + mean token confidence
+│   │       ├── evaluator.py                      # Pure semantic engine: phrase spans, cosine, distractors, flags
+│   │       └── exporter.py                       # RFC-4180 consolidated confirmed marks CSV generator
+│   ├── scripts/
+│   │   ├── start_server.sh                       # Offline server launcher (prints LAN IP & USB tunnel hint)
+│   │   ├── download_models.py                    # Downloads TrOCR + MiniLM into server/models_cache/
+│   │   ├── seed_demo.py                          # Seeds TEACHER01 + Biology Osmosis & Physics Newton demos
+│   │   └── evaluate_folder.py                    # Batch CLI calibration runner (CER, MAE, exact/within-0.5 %)
+│   └── tests/                                    # 28 pytest unit & REST integration tests
+└── mobile/                                       # Flutter Android Mobile Application (no Android Studio needed)
+    ├── pubspec.yaml                              # Dart/Flutter dependencies
+    ├── ANDROID_SETUP_NOTES.md                    # Android 15 UcropTheme, permissions & -Xmx2G Gradle notes
+    ├── android/                                  # Android Gradle project (minSdk 21, targetSdk 35+)
+    ├── lib/
+    │   ├── main.dart                             # App entrypoint, Material 3 theme, persistent auth routing
+    │   ├── theme/app_theme.dart                  # Classroom high-contrast Navy / Teal / Amber / Red palette
+    │   ├── models/models.dart                    # Immutable Dart JSON models
+    │   ├── services/
+    │   │   ├── api_client.dart                   # REST client distinguishing 422 blur from network timeouts
+    │   │   ├── storage_service.dart              # Keystore token + SharedPreferences server URL & roster cache
+    │   │   └── offline_queue_service.dart        # Durable local photo queue (`FR-11`) + auto-retry
+    │   ├── state/app_state.dart                  # Central ChangeNotifier + health polling + queue sync
+    │   ├── widgets/common_widgets.dart           # Reusable status banners, flag chips, mark badges
+    │   └── screens/                              # All 10 teacher workflow screens (see Section 5)
+    └── test/models_and_queue_test.dart           # 10 Dart unit tests
+```
 
-## Quick Start
+---
 
-### 1. Start the local server (Mac)
+## 2. One-Command Fresh Setup (After Cloning From GitHub)
+
+On any Apple Silicon / Intel Mac with [Homebrew](https://brew.sh) installed, clone the repository and run **one command**:
+
+```bash
+git clone https://github.com/<your-username>/smart-evaluator.git
+cd smart-evaluator
+./scripts/bootstrap_macos.sh
+```
+
+**What `bootstrap_macos.sh` sets up automatically (zero Android Studio GUI, zero Emulator):**
+1. Installs `python@3.11`, `openjdk@17`, `flutter`, and `android-commandlinetools` via Homebrew.
+2. Accepts Android SDK licenses and installs `platform-tools` (`adb`), Android SDK `34/35/36`, `build-tools`, and `cmake`.
+3. Creates `server/.venv` and installs all Python backend, OpenCV, PyTorch, Transformers, and SBERT packages.
+4. Downloads and caches `microsoft/trocr-small-handwritten` and `sentence-transformers/all-MiniLM-L6-v2` directly inside `server/models_cache/` for **100% offline use**.
+5. Seeds `server/data/smart_evaluator.db` (`TEACHER01` / `smart1234`, Osmosis & Newton rubrics).
+6. Runs all `28` backend tests and `10` Flutter tests.
+7. Compiles the standalone Android APK to `releases/SmartEvaluator-v1.0-release.apk`.
+
+---
+
+## 3. Starting the Evaluation Server & What It Does Internally
+
+### Start Command
 ```bash
 cd server
 ./scripts/start_server.sh
 ```
-Default demo credentials (seeded by `scripts/seed_demo.py`):
-- **Teacher Code:** `TEACHER01`
-- **Passcode:** `smart1234`
-- **Seeded Question:** *"Define osmosis"* (3 marks) with 3 rubric points + 1 opposite-direction distractor.
 
-### 2. Run automated backend tests
+### Step-by-Step: What the Server Does
+1. **Offline Isolation:** Points `HF_HOME` to `server/models_cache` and sets `HF_HUB_OFFLINE=1` & `TRANSFORMERS_OFFLINE=1` so zero internet requests are ever attempted at runtime.
+2. **Database & Demo Seed:** Initializes `server/data/smart_evaluator.db` (SQLite WAL mode, 8 tables with foreign-key cascades) and runs `seed_demo.py` on first launch.
+3. **One-Time Model Warm-Up (~2.9 s):** Loads `TrOCR` and `all-MiniLM-L6-v2` onto Apple Silicon Metal GPU (`mps`, falling back automatically to `cpu` on non-Apple hardware).
+4. **Rubric Vector Caching:** Whenever a teacher creates or edits a rubric point (`POST /questions/{id}/rubric`), the server immediately encodes and stores its 384-d float32 vector (`1536` bytes) in `rubric_points.embedding_blob` and validates whether non-distractor marks exceed `max_marks`.
+5. **10-Stage Answer Grading (`POST /api/v1/answers`):**
+   - Decodes uploaded cropped image and checks **Laplacian variance** (`< 60.0` → rejects with HTTP `422 blur_rejected` asking for a retake).
+   - Converts to greyscale, estimates skew angle via `cv2.minAreaRect`, **deskews**, and applies **Otsu binarisation**.
+   - Checks **foreground ink ratio** (`< 0.008` → awards `0` and flags `blank_answer`).
+   - Splits lines via **horizontal projection profile troughs** (falling back to whole-crop OCR + `line_segmentation_fallback` flag if `0` or `> 25` lines).
+   - Runs **TrOCR** across detected lines, space-joins wrapped lines, and computes **mean token confidence** (`< 0.55` → flags `low_ocr_confidence`).
+   - Splits transcript on sentence, conjunction, and leading preposition boundaries (`across`, `through`, `from`, `during`, etc.) + full text `T`.
+   - Computes cosine similarity against cached rubric embeddings, rejects any concept whose **associated distractor** (`d_sim > best_raw_sim`) matches more strongly (`distractor_matched`), applies `+0.02` keyword hint only after passing the distractor check, awards full (`>= 0.65`), half (`>= 0.45`), or zero marks, flags scores within `±0.05` of thresholds (`near_threshold`), and caps at `max_marks`.
+   - Persists the image file + `answers` + per-point `point_matches` evidence.
+6. **Teacher Authority & CSV Export:** Stores `raw_transcript` (immutable) alongside `corrected_transcript`, and `proposed_mark` alongside `final_mark`. `GET /exams/{id}/export` totals **only confirmed/overridden marks** into an RFC-4180 CSV register.
+
+---
+
+## 4. Installing & Running the Mobile App & What It Does Internally
+
+### One-Command USB Install & Launch
+Connect your Android 8+ phone via USB (with **Developer Options → USB Debugging** enabled) and run:
 ```bash
-cd server
-.venv/bin/pytest -v
+./scripts/install_to_phone.sh
+```
+This installs `app-release.apk`, sets up `adb reverse tcp:8000 tcp:8000` (so `http://127.0.0.1:8000` tunnels straight over the USB cable with zero Wi-Fi issues!), copies the two demo sample images into `Pictures/SmartEvaluator/`, and opens the app.
+
+*(To run untethered over a **private local Wi-Fi hotspot** with mobile data OFF: connect Mac to the phone's hotspot, run `./server/scripts/start_server.sh`, and enter the printed `http://<Mac-LAN-IP>:8000` under **Server Settings** on the Login screen.)*
+
+### Step-by-Step: What the Flutter Mobile App Does (10 Screens)
+1. **`LoginScreen`:** Checks `/api/v1/health`, shows live green/red connection badge, authenticates teacher (`TEACHER01` / `smart1234`), stores bearer token in encrypted Android Keystore.
+2. **`ExamsScreen`:** Lists exams with counts, creates new exams, displays amber badge for queued offline photos.
+3. **`ExamHubScreen`:** 4-tab bottom-navigation workspace (`Capture`, `Questions`, `Students`, `Results`).
+4. **`StudentsScreen`:** Roll number & student name management + instant search + offline cache.
+5. **`QuestionsScreen`:** Question list with `max_marks` and rubric readiness / over-max badges.
+6. **`RubricEditorScreen`:** Authors concept rubric rows with marks, optional keyword hints, and indented 0-mark **Distractor** rows linked to specific parent concepts.
+7. **`CaptureScreen`:** Camera or Gallery acquisition → Android 15 safe `uCrop` manual free-aspect crop → upload (prompts retake on `422 blur_rejected`; saves to local `OfflineQueueService` on network timeout so capture never blocks!).
+8. **`ReviewScreen`:** Displays proposed mark, warning banner (auto-expands evidence on any flag), per-point matched student span + cosine similarity bar + distractor reason, editable OCR transcript (re-evaluates preserving `raw_transcript`), photo viewer, **1-tap Accept** & **Override**.
+9. **`QueueScreen`:** Displays offline queued submissions with thumbnails, attempt counts, and manual/automatic retry.
+10. **`ResultsScreen`:** Displays confirmed student totals and exports/shares the CSV mark register via Android's native share sheet.
+
+---
+
+## 5. Running Automated Tests & Opening the Presentation
+
+```bash
+# Run all 28 backend unit, OpenCV & REST integration tests:
+cd server && .venv/bin/python -m pytest -v
+
+# Run all 10 Flutter unit tests & static analyzer:
+cd mobile && flutter analyze && flutter test
+
+# Open the offline interactive HTML presentation in your browser:
+open docs/presentation/SmartEvaluator_Presentation.html
 ```
 
-### 3. Build / run the Flutter Android app (no Android Studio required)
-```bash
-cd mobile
-flutter run --release   # with Android phone connected via USB
-# or build standalone APK:
-flutter build apk --release
-```
+---
 
-## Documentation
+## 6. Pushing to Your GitHub Account
 
-- [00_implementation_plan.md](docs/sdlc/00_implementation_plan.md) — Approved implementation plan
-- [01_requirements_traceability.md](docs/sdlc/01_requirements_traceability.md) — FR-1..FR-11 & NFR traceability
-- [02_architecture_and_adrs.md](docs/sdlc/02_architecture_and_adrs.md) — Architecture decisions & Phase-I design gap fixes
-- [03_api_contract.md](docs/sdlc/03_api_contract.md) — Full REST API specification
-- [04_test_plan_and_results.md](docs/sdlc/04_test_plan_and_results.md) — Test matrix & verification results
-- [05_deployment_runbook.md](docs/sdlc/05_deployment_runbook.md) — Offline Wi-Fi / USB demo & APK guide
+> **Why `.venv/`, `models_cache/` (558 MB), and `*.apk` (52 MB) are in `.gitignore`:**
+> GitHub rejects any single file over **100 MB** during `git push`. By keeping source code, tests, scripts, and docs in Git and using `./scripts/bootstrap_macos.sh` to recreate the SDKs, virtual environment, cached Hugging Face models, and APK automatically, your repository pushes cleanly in seconds and stays portable forever!
+
+### Push Source Repository to GitHub
+1. Create a new empty repository named `smart-evaluator` on [github.com/new](https://github.com/new) *(do not check "Add README")*.
+2. Run:
+   ```bash
+   cd /Users/subash/Documents/Projeccts/smart-evaluator
+   git remote add origin https://github.com/<your-username>/smart-evaluator.git
+   git branch -M main
+   git push -u origin main
+   ```
+3. *(Optional)* Upload `releases/SmartEvaluator-v1.0-release.apk` under your GitHub repo's **Releases → Draft a new release** tab so anyone can download the ready-to-install Android APK directly!

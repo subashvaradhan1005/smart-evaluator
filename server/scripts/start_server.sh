@@ -29,6 +29,9 @@ echo "  USB hint : adb reverse tcp:8000 tcp:8000"
 echo "             -> http://127.0.0.1:8000/api/v1"
 echo "========================================================"
 
+if [[ -d "${SERVER_DIR}/models_cache" ]]; then
+  export HF_HOME="${HF_HOME:-${SERVER_DIR}/models_cache}"
+fi
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
 
