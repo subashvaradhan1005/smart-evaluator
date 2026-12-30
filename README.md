@@ -19,7 +19,9 @@ smart-evaluator/
 ├── .gitignore                                    # Excludes >100 MB model/APK binaries so GitHub push succeeds
 ├── scripts/
 │   ├── bootstrap_macos.sh                        # 1-command full setup on any fresh Mac after `git clone`
-│   └── install_to_phone.sh                       # 1-command USB APK install + port 8000 tunnel + sample push
+│   ├── build_android_apk.sh                      # 1-command Android analyze + test + release APK build (--install)
+│   ├── install_to_phone.sh                       # 1-command USB APK install + port 8000 tunnel + sample push
+│   └── run_all_checks.sh                         # 1-command backend pytest (46) + Flutter analyze & test (25)
 ├── releases/                                     # Local compiled standalone APK (git-ignored; attach to GitHub Release)
 │   └── SmartEvaluator-v1.0-release.apk           # 52 MB Android 8+ / Android 15 release build
 ├── docs/
@@ -133,7 +135,17 @@ cd server
 
 ## 4. Installing & Running the Mobile App & What It Does Internally
 
-### One-Command USB Install & Launch
+### Build & Install Standalone Android Release APK
+*(See [`mobile/ANDROID_SETUP_NOTES.md`](mobile/ANDROID_SETUP_NOTES.md) for complete JDK 17, Android CLI SDK, Gradle `-Xmx2G`, and manifest details.)*
+```bash
+# Compile release APK (auto-detects Homebrew OpenJDK 17 + Android CLI SDK, runs analyze + 25 tests, outputs to releases/):
+./scripts/build_android_apk.sh
+
+# Or compile AND immediately install + set up USB tunnel + launch on connected phone:
+./scripts/build_android_apk.sh --install
+```
+
+### One-Command USB Install & Launch (Without Rebuilding)
 Connect your Android 8+ phone via USB (with **Developer Options → USB Debugging** enabled) and run:
 ```bash
 ./scripts/install_to_phone.sh

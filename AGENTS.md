@@ -18,4 +18,4 @@ description: Workspace rules for Smart Evaluator — GitHub auto-push, self-cont
    - Keep Gradle memory capped (`-Xmx2G` in `mobile/android/gradle.properties`) and run local ML inference offline (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HOME=server/models_cache`).
 
 4. **Operational Runbook & Handoff Context:**
-   - Read `docs/sdlc/06_handoff_context.md`, `docs/sdlc/05_deployment_runbook.md`, and `README.md` at the start of new sessions for complete architecture state and 1-command server, phone install, test (`scripts/run_all_checks.sh`), APK build, and release steps.
+   - Read `docs/sdlc/06_handoff_context.md`, `docs/sdlc/05_deployment_runbook.md`, `mobile/ANDROID_SETUP_NOTES.md`, and `README.md` at the start of new sessions for complete architecture state and 1-command server (`server/scripts/start_server.sh`), Android APK build (`scripts/build_android_apk.sh`), phone install (`scripts/install_to_phone.sh`), test (`scripts/run_all_checks.sh`), and GitHub release steps.

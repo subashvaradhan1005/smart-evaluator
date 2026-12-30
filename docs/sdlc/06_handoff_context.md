@@ -95,12 +95,14 @@ cd /Users/subash/Documents/Projeccts/smart-evaluator/mobile
 flutter analyze --no-fatal-infos && flutter test
 ```
 
-### E. Rebuild Standalone Release APK After Mobile Code Edits
+### E. Rebuild Standalone Android Release APK After Mobile Code Edits
+*(Full Android SDK/JDK/Gradle notes live in `mobile/ANDROID_SETUP_NOTES.md`.)*
 ```bash
-cd /Users/subash/Documents/Projeccts/smart-evaluator/mobile
-flutter build apk --release
-cp build/app/outputs/flutter-apk/app-release.apk ../releases/SmartEvaluator-v1.0-release.apk
-/Users/subash/Documents/Projeccts/smart-evaluator/scripts/install_to_phone.sh
+# 1-command self-contained build (auto-sets JAVA_HOME & ANDROID_HOME, runs analyze + 25 tests + release APK build):
+./scripts/build_android_apk.sh
+
+# Or build AND immediately install + open USB tunnel + launch on connected phone:
+./scripts/build_android_apk.sh --install
 ```
 
 ### F. Open Offline Presentation & Interactive UI Simulator
