@@ -16,3 +16,6 @@ description: Workspace rules for Smart Evaluator — GitHub auto-push, self-cont
 3. **8 GB Apple Silicon Mac Constraints:**
    - Do **not** launch Android Studio GUI or an Android Emulator; use standalone `/opt/homebrew/share/android-commandlinetools` (`adb`), `/opt/homebrew/opt/openjdk@17`, and `/opt/homebrew/bin/flutter` with a physical USB/Wi-Fi Android device.
    - Keep Gradle memory capped (`-Xmx2G` in `mobile/android/gradle.properties`) and run local ML inference offline (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HOME=server/models_cache`).
+
+4. **Operational Runbook & Handoff Context:**
+   - Read `docs/sdlc/06_handoff_context.md`, `docs/sdlc/05_deployment_runbook.md`, and `README.md` at the start of new sessions for complete architecture state and 1-command server, phone install, test (`scripts/run_all_checks.sh`), APK build, and release steps.

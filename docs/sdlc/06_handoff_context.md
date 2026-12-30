@@ -1,48 +1,122 @@
-# 06 — Session Handoff Context (For Future Conversations)
+# 06 — Session Handoff Context & Complete Run Guide (For Future Conversations)
 
-**Last Updated:** 2026-12-20 (v1.1 Quality, Screens, ML & Testing Enhancements)
-**GitHub Repository:** `https://github.com/subashvaradhan1005/smart-evaluator` (`main` branch + Release APK)
+**Last Updated:** 2026-12-30 (v1.2 Real Cursive OCR, Strikethrough/Superscript Handling, Directional Grading & Fine-Angle Cropper)
+**GitHub Repository:** `https://github.com/subashvaradhan1005/smart-evaluator` (`main` branch + `v1.0.0` Release APK)
 **Local Root:** `/Users/subash/Documents/Projeccts/smart-evaluator/`
 
 ---
 
-## 1. Current Project State (65/65 Automated Tests Passing & APK Rebuilt)
+## 1. Current Project State (`71 / 71` Automated Tests Passing & Synced to Remote)
 
-- **Backend & Offline AI (`server/`):**
-  - Python `3.11.18` venv at `server/.venv` + `server/pyproject.toml` (`pytest` & markers configured)
-  - FastAPI + SQLAlchemy 2.0 (8 SQLite tables with `uq_answer_question_student` unique constraint/auto-migration in `server/data/smart_evaluator.db`) + `bcrypt` auth + SHA-256 hashed persistent `sessions` (with automatic expired-token eviction)
-  - **Upgraded OpenCV Preprocessing (`preprocessing.py`):** Illumination background division (removes uneven smartphone/hand shadows), horizontal ruled-notebook line suppression, projection-profile variance deskewing (immune to uneven line lengths), Laplacian blur gate, foreground blank check, Otsu binarisation, horizontal projection line split + whole-crop fallback
-  - **Batched Thread-Safe Handwriting OCR (`ocr.py`):** `microsoft/trocr-small-handwritten` running batched (`batch_size=8`) on Apple Silicon `mps` / `cpu` inside a worker threadpool with `threading.Lock` (so `/api/v1/health` never blocks during grading)
-  - **Upgraded Semantic Evaluator (`evaluator.py`):** `sentence-transformers/all-MiniLM-L6-v2` with phrase-boundary span splitting, raw-similarity distractor rejection (`parent_point_id`), **explicit polarity/negation contradiction detection (`negation_mismatch`)**, `+0.02` keyword hint post-distractor, `±0.05` boundary flagging, `max_marks` cap, and cached-embedding dimension safety
-  - **Expanded REST API (`routers/`):** Added `PATCH` for exams/questions/students, `DELETE /answers/{id}`, disk image cleanup on all cascade deletes, duplicate `(question_id, student_id)` upsert, transcript reset-to-raw & stale-confirmation reset, `POST /exams/{id}/students/bulk` (CSV roster import), `POST /questions/{id}/rubric/dry-run` (interactive rubric sandbox), `POST /exams/{id}/batch-confirm`, `GET /exams/{id}/analytics`, and `?format=detailed` question-wise matrix CSV export
-  - **`42 / 42` `pytest` tests passing** (incl. EXIF orientation normalization & real offline TrOCR + MiniLM golden smoke test on `server/demo_samples/`)
-- **Flutter Mobile App (`mobile/`):**
-  - Flutter `3.50.1`, OpenJDK `17`, standalone `/opt/homebrew/share/android-commandlinetools` (`-Xmx2G` Gradle cap, zero Android Studio / Emulator)
-  - **13 Teacher Workflow, Cropping & Analytics Screens:**
-    - **New `AnswerCropperScreen`:** Native Flutter `dart:ui` 4-corner/4-edge free-aspect cropper with **`1.0×–6.0×` focal-point 2-finger pinch-to-zoom scaling, 1-handed zoom slider, zoomed-photo panning**, and `-90°` / `+90°` rotation that swaps portrait ↔ landscape bounds cleanly (`BoxFit.contain` 0% clipping) while preserving the original uncropped photo across repeated **Rotate / Crop** edits
-    - Upgraded `ExamsScreen`, `ExamHubScreen` (live cross-tab workspace sync), `StudentsScreen` (edit + **Bulk CSV Import**), `QuestionsScreen` (edit), `RubricEditorScreen` (**Test Rubric Dry-Run Sandbox**), `CaptureScreen` (searchable student sheet with graded badges, duplicate-answer guard, temp-file cleanup, **Auto-next ungraded student** batch mode), `ReviewScreen` (**pinch-to-zoom `InteractiveViewer` + full-screen zoom**, unsaved-transcript guard, reset-to-raw, `±0.5` override chips, `Authorization` header image loading with zero `?token=` URL leakage), `QueueScreen`, `ResultsScreen` (**Batch Confirm Unflagged** + Summary & Question-Matrix CSV export)
-    - **New `StudentScriptScreen`:** Per-student `Q1..Qn` answer booklet allowing inspection, re-grading, retaking, or deleting confirmed/overridden answers and 1-tap capture of missing questions
-    - **New `AnalyticsScreen`:** Class mean/median/range KPIs, score-band distribution, per-question accuracy, AI-vs-Teacher MAE, and **Misconception Radar**
-  - **`0` analyzer errors/warnings** (all widget/color deprecations cleared) and **`23 / 23` Flutter unit, pixel-rotation, pinch-scale & widget tests passing**
-  - Updated standalone APK compiled at `releases/SmartEvaluator-v1.0-release.apk`
-- **CI/CD & Scripts:**
-  - `scripts/run_all_checks.sh` runs all 58 local checks (`pytest` + `flutter analyze` + `flutter test`) in one command; GitHub Actions template saved at `docs/ci/github-actions-ci.yml` (enable anytime after `gh auth refresh -h github.com -s workflow` by copying to `.github/workflows/ci.yml`)
-  - `server/scripts/evaluate_folder.py` supports both `--images DIR --csv FILE` and positional arguments
-  - `scripts/bootstrap_macos.sh` auto-detects `$(brew --prefix)` for Apple Silicon & Intel Macs
+### A. Backend & 100% Offline AI Pipeline (`server/`)
+- **Runtime & Storage:** Python `3.11.18` (`server/.venv`), `server/pyproject.toml`, FastAPI + SQLAlchemy 2.0 (8 SQLite WAL tables with `uq_answer_question_student` upsert constraint in `server/data/smart_evaluator.db`), `bcrypt` passcode auth, and SHA-256 opaque bearer sessions.
+- **Permissively Licensed Offline Models (`server/models_cache/`, `HF_HUB_OFFLINE=1`):**
+  - **Default Handwriting OCR:** `microsoft/trocr-base-handwritten` (**MIT License** — free for academic & commercial offline use), running batched (`batch_size=8`) on Apple Silicon Metal GPU (`mps`, auto-fallback to `cpu`) inside a threadpool with `threading.Lock` (`~2.7–5.0 s` per multi-line script; `microsoft/trocr-small-handwritten` also cached as an optional lightweight fallback).
+  - **Semantic Grading Embedder:** `sentence-transformers/all-MiniLM-L6-v2` (**Apache-2.0 License**).
+- **Real-Photo OpenCV Preprocessing (`server/app/services/preprocessing.py`):**
+  1. **EXIF Orientation + Paper Sheet ROI Isolation (`isolate_paper_roi`):** Automatically isolates bright low-saturation paper sheets when colored desk/laptop borders are visible in uncropped photos, while leaving already-cropped paper photos untouched.
+  2. **IAM White-Paper Absorption Contrast (`to_iam_ink_and_mask`):** Scale-adaptive illumination division + gamma (`0.83`) absorption boost maps shaded/blue-tinted smartphone photos onto pure `255` white background without bleaching faint blue ballpoint strokes.
+  3. **Unbroken-Corridor Strikethrough Word Eraser + Superscript Drop-In Alignment (`erase_strikethrough_words`):** Detects unbroken straight pen strikes across crossed-out words (`~~that~~`, `~~higher~~`, `~~lower~~`), carves a column-adaptive minimum-ink upper guard seam underneath superscript replacement words (`lower` above `~~higher~~`, `higher` above `~~lower~~`), erases only the struck word, and translates the superscript down onto the vacated baseline.
+  4. **Ruled-Line Suppression, Projection-Profile Deskewing (`>= 2.0°`) & DP Minimum-Ink Seam Line Segmentation (`segment_lines_seam`):** Carves smooth inter-line paths around overlapping cursive ascenders/descenders (`6–8` clean lines instead of fusing paragraphs into 1 block) and filters outer-border shadow slivers.
+- **Semantic & Directional Evaluation Engine (`server/app/services/evaluator.py`):**
+  - Splits transcripts on sentences, **sliding 2-clause joins** (healing stray mid-sentence OCR periods at line wraps), copula/reporting verbs, conjunctions, and leading prepositions.
+  - **Directional & Comparative Order Guard (`_extract_swapped_pairs`, `_check_directional_order`):** Solves dense bi-encoder word-order invariance on swapped-order distractors (e.g., `"From low to high solute concentration"` vs `"From high to low solute concentration"`), deterministically flagging reversed answers (`higher -> lower` → `distractor_matched`) while awarding full credit to corrected answers (`lower -> higher`).
+  - **Explicit Polarity / Negation Guard (`negation_mismatch`)**, `+0.02` post-distractor keyword boost, `±0.05` `near_threshold` review flag, and `max_marks` cap.
+- **REST API Endpoints (`server/app/routers/`):** Full CRUD (`GET`/`POST`/`PATCH`/`DELETE`) for exams, questions, students, rubrics, and answers; disk image cleanup on cascade deletes; `POST /exams/{id}/students/bulk` (CSV import); `POST /questions/{id}/rubric/dry-run` (rubric sandbox); `POST /exams/{id}/batch-confirm`; `GET /exams/{id}/analytics`; and `?format=detailed` question-matrix CSV export.
+- **Verified on Real Handwritten Classroom Photos:**
+  - Newton's 2nd Law (correct with `~~that~~` struck out + $F_{\text{net}}=ma$) → **`81.8%` OCR conf · `2.0 / 2.0`**.
+  - Osmosis (wrong reversed direction `higher -> lower`) → **`65.3%` OCR conf · `2.0 / 3.0` + `distractor_matched`**.
+  - Osmosis (overwritten `~~higher~~` $\rightarrow$ `lower`, `~~lower~~` $\rightarrow$ `higher`) → **`64.0%` OCR conf · `3.0 / 3.0`**.
+- **Backend Automated Tests:** **`46 / 46` `pytest` tests passing offline**.
+
+### B. Flutter Android Mobile Application (`mobile/`)
+- **Toolchain:** Flutter `3.50.1`, OpenJDK `17`, standalone `/opt/homebrew/share/android-commandlinetools` (`adb`), `-Xmx2G` Gradle memory cap (zero Android Studio GUI / zero Emulator required).
+- **13 Screens (`mobile/lib/screens/`):**
+  1. `LoginScreen` (live `/health` badge, server URL settings, `TEACHER01` / `smart1234`, encrypted Keystore token)
+  2. `ExamsScreen` (create/edit/delete exams, progress bars, offline queue indicator)
+  3. `ExamHubScreen` (synchronized 4-tab workspace + Class Analytics shortcut)
+  4. `StudentsScreen` (add/edit/delete + **Bulk CSV Import** + tap-to-open student script booklet)
+  5. `QuestionsScreen` (add/edit/delete + rubric readiness badges)
+  6. `RubricEditorScreen` (concept points, linked 0-mark distractors, **Test Rubric Dry-Run Sandbox**)
+  7. `CaptureScreen` (searchable student sheet with graded checkmarks, duplicate-answer guard, **Auto-next ungraded student** batch mode, non-destructive re-crop)
+  8. `AnswerCropperScreen` (native `dart:ui` free-aspect cropper with **`-90°` / `+90°` portrait ↔ landscape rotation**, **`-30.0° .. +30.0°` fine-angle straighten slider** with live horizontal alignment guides & `0°` snap, **`1.0×–6.0×` 2-finger pinch-to-zoom & 1-handed zoom slider**, zoomed panning, and paper-white corner fill)
+  9. `ReviewScreen` (proposed mark, Table 8 warning banner, per-point matched span & similarity bar, editable transcript with unsaved-edits guard & reset-to-raw, `InteractiveViewer` + fullscreen photo zoom, 1-tap **Accept**, **Override** with `±0.5` quick chips)
+  10. `QueueScreen` (durable offline photo submission queue with thumbnails & auto-retry)
+  11. `ResultsScreen` (confirmed student totals, **Batch Confirm Unflagged**, **Summary CSV** & **Question-Matrix CSV** share export)
+  12. `StudentScriptScreen` (per-student `Q1..Qn` booklet to inspect, re-grade, retake, or delete any answer)
+  13. `AnalyticsScreen` (mean/median/range KPIs, score distribution, per-question accuracy, AI-vs-Teacher MAE, **Misconception Radar**)
+- **Mobile Automated Tests:** **`0` analyzer errors/warnings** and **`25 / 25` Flutter unit & widget tests passing**.
 
 ---
 
-## 2. Quick Resume Commands
+## 2. Step-by-Step Commands to Run Everything Anytime
 
+### A. Fresh Machine Setup (After `git clone`)
 ```bash
-# 1. Start the 100% offline evaluation server (default login: TEACHER01 / smart1234):
+git clone https://github.com/subashvaradhan1005/smart-evaluator.git
+cd smart-evaluator
+./scripts/bootstrap_macos.sh
+```
+*(Installs Homebrew dependencies, Android CLI SDK, `server/.venv`, caches `microsoft/trocr-base-handwritten` + `all-MiniLM-L6-v2` into `server/models_cache/`, seeds `smart_evaluator.db`, runs all tests, and builds `releases/SmartEvaluator-v1.0-release.apk`.)*
+
+### B. Daily Start: Run the 100% Offline Evaluation Server
+```bash
 cd /Users/subash/Documents/Projeccts/smart-evaluator/server
 ./scripts/start_server.sh
-
-# 2. Re-install updated APK & open USB tunnel for Motorola Edge 50 Neo:
-/Users/subash/Documents/Projeccts/smart-evaluator/scripts/install_to_phone.sh
-
-# 3. Run all 58 automated tests (41 backend/ML + 17 mobile):
-cd /Users/subash/Documents/Projeccts/smart-evaluator/server && HF_HOME=models_cache HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 .venv/bin/pytest -v
-cd /Users/subash/Documents/Projeccts/smart-evaluator/mobile && flutter test
 ```
+- Verify health in another terminal:
+  ```bash
+  curl -s http://127.0.0.1:8000/api/v1/health
+  # Expected: {"status":"ok","ocr_model":"microsoft/trocr-base-handwritten","ocr_loaded":true,"embedder_model":"sentence-transformers/all-MiniLM-L6-v2","embedder_loaded":true,"device":"mps"}
+  ```
+- Default Teacher Login: **`TEACHER01`** / **`smart1234`**
+
+### C. Connect Physical Android Phone, Install APK & Launch App
+1. Plug in your Android phone over USB with **USB Debugging** enabled (verified on **Motorola Edge 50 Neo**, serial `ZD222Q2386`).
+2. Run:
+   ```bash
+   /Users/subash/Documents/Projeccts/smart-evaluator/scripts/install_to_phone.sh
+   ```
+   *(Installs the release APK, runs `adb reverse tcp:8000 tcp:8000` so `http://127.0.0.1:8000` tunnels over USB, pushes sample images to `/sdcard/Pictures/SmartEvaluator/`, and launches Smart Evaluator.)*
+- **Wireless Local Hotspot Alternative (No USB, Mobile Data OFF):** Connect Mac to phone's Personal Hotspot, run `./server/scripts/start_server.sh`, and set the printed `http://<Mac-LAN-IP>:8000` under **Server Settings** on the app's Login screen.
+
+### D. Run All `71` Automated Tests & Static Checks (1 Command)
+```bash
+/Users/subash/Documents/Projeccts/smart-evaluator/scripts/run_all_checks.sh
+```
+Or individually:
+```bash
+# Backend + offline ML golden tests (46 tests):
+cd /Users/subash/Documents/Projeccts/smart-evaluator/server
+HF_HOME=models_cache HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 .venv/bin/pytest -v
+
+# Mobile analyzer + unit & widget tests (25 tests):
+cd /Users/subash/Documents/Projeccts/smart-evaluator/mobile
+flutter analyze --no-fatal-infos && flutter test
+```
+
+### E. Rebuild Standalone Release APK After Mobile Code Edits
+```bash
+cd /Users/subash/Documents/Projeccts/smart-evaluator/mobile
+flutter build apk --release
+cp build/app/outputs/flutter-apk/app-release.apk ../releases/SmartEvaluator-v1.0-release.apk
+/Users/subash/Documents/Projeccts/smart-evaluator/scripts/install_to_phone.sh
+```
+
+### F. Open Offline Presentation & Interactive UI Simulator
+```bash
+open /Users/subash/Documents/Projeccts/smart-evaluator/docs/presentation/SmartEvaluator_Presentation.html
+```
+
+### G. Publish Code & Release APK to GitHub
+```bash
+cd /Users/subash/Documents/Projeccts/smart-evaluator
+git push origin main
+gh release upload v1.0.0 releases/SmartEvaluator-v1.0-release.apk --clobber
+```
+
+---
+
+## 3. Optional Future Enhancement Note (LoRA Fine-Tuning)
+- No model training is required for standard English handwritten definitions.
+- Whenever a teacher edits a transcript in `ReviewScreen`, SQLite preserves `(image_path, raw_transcript, corrected_transcript)` in `answers`. Once `300–500` domain-specific lines (scientific terms, math formulas like $F_{\text{net}}=ma$, chemical equations) are collected, those pairs can be used to LoRA-fine-tune `microsoft/trocr-base-handwritten` offline under its MIT license.

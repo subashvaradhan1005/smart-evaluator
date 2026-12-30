@@ -5,7 +5,7 @@
 - **Eclipse / OpenJDK 17** (`/opt/homebrew/opt/openjdk@17`)
 - **Flutter 3.50.1** (`/opt/homebrew/bin/flutter`)
 - **Android Command-Line Tools** (`/opt/homebrew/share/android-commandlinetools`) with `platform-tools`, `platforms;android-35/36`, `build-tools;35.0.0/36.0.0`
-- **Cached Offline ML Models:** `microsoft/trocr-small-handwritten` (246 MB) and `sentence-transformers/all-MiniLM-L6-v2` (91 MB)
+- **Cached Offline ML Models:** `microsoft/trocr-base-handwritten` (MIT License, default) and `sentence-transformers/all-MiniLM-L6-v2` (Apache-2.0 License), plus `microsoft/trocr-small-handwritten` cached as an optional lightweight fallback
 - **Gradle RAM cap:** `-Xmx2G` in `mobile/android/gradle.properties` (safe on 8 GB RAM)
 
 ## 2. Installing the Standalone APK on Your Android Phone (One-Time)
@@ -48,9 +48,8 @@ The script automatically sets `HF_HUB_OFFLINE=1` & `TRANSFORMERS_OFFLINE=1`, ens
 5. **Show Offline Queue Resilience:** Toggle Airplane Mode on phone → capture a photo → confirm it queues locally (amber badge) instead of failing → reconnect → retry evaluates automatically.
 6. **Results & Export CSV:** Open **Results** → show consolidated student totals → tap **Export CSV** to share the register file!
 
-## 5. Switching to Higher-Accuracy `trocr-base-handwritten` (Optional)
-While online once, pre-cache the larger model, then launch with:
+## 5. Switching to Lightweight `trocr-small-handwritten` (Optional Low-RAM Fallback)
+`microsoft/trocr-base-handwritten` is now the default offline OCR model on Apple Silicon Metal (`mps`). If running on a very low-memory CPU-only machine, you can switch to the smaller cached model anytime with:
 ```bash
-TROCR_MODEL=microsoft/trocr-base-handwritten ./scripts/start_server.sh
+TROCR_MODEL=microsoft/trocr-small-handwritten ./scripts/start_server.sh
 ```
-*(Uses ~1.5–2 GB more RAM; `trocr-small-handwritten` is recommended on 8 GB RAM.)*

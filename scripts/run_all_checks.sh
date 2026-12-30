@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs all 58 automated backend/ML + Flutter unit/widget checks locally.
+# Runs all 71 automated backend/ML (46) + Flutter unit/widget (25) checks locally.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
