@@ -1105,10 +1105,10 @@
               ● Local Server Connected (http://127.0.0.1:8000)
             </div>
             <div class="p-card">
-              <div class="p-row"><span style="font-size:0.7rem;font-weight:800;color:#0f766e;">BIOLOGY</span><span class="p-muted">2026-12-20</span></div>
+              <div class="p-row"><span style="font-size:0.7rem;font-weight:800;color:#0f766e;">BIOLOGY</span><span class="p-muted">2026-12-30</span></div>
               <div style="font-weight:800;font-size:0.95rem;margin:3px 0 8px;">Unit Test 1</div>
               <div class="p-row" style="font-size:0.74rem;color:#475569;">
-                <span>2 Questions</span><span>3 Students</span><span style="color:#0f766e;font-weight:700;">2 Confirmed</span>
+                <span>2 Questions</span><span>15 Students</span><span style="color:#0f766e;font-weight:700;">16 Confirmed</span>
               </div>
             </div>
             <div class="p-card" style="opacity:0.85;">
@@ -1165,12 +1165,15 @@
           "Automatically cached on phone so offline photo capture still binds to the exact student"
         ],
         html: `
-          <div class="phone-appbar"><span>← Students (3)</span><span>+ Add</span></div>
+          <div class="phone-appbar"><span>← Students (15)</span><span>+ Add</span></div>
           <div class="phone-body">
             <div class="p-input" style="background:#fff;">🔍 Search roll no or student name...</div>
-            <div class="p-card p-row"><div><strong>Roll 17</strong> · Ananya R</div><span class="p-muted">2 graded</span></div>
-            <div class="p-card p-row"><div><strong>Roll 18</strong> · Karthik S</div><span class="p-muted">1 graded</span></div>
+            <div class="p-card p-row"><div><strong>Roll 17</strong> · Ananya R</div><span class="p-muted">0 graded</span></div>
+            <div class="p-card p-row"><div><strong>Roll 18</strong> · Karthik S</div><span class="p-muted">0 graded</span></div>
             <div class="p-card p-row"><div><strong>Roll 19</strong> · Meera V</div><span class="p-muted">0 graded</span></div>
+            <div class="p-card p-row"><div><strong>Roll 20</strong> · Rohan K</div><span class="p-muted">2 graded</span></div>
+            <div class="p-card p-row"><div><strong>Roll 21</strong> · Divya P</div><span class="p-muted">2 graded</span></div>
+            <div class="p-card p-row"><div><strong>Roll 22..31</strong> · +10 more students</div><span class="p-muted">Class roster</span></div>
           </div>
           <div class="phone-bottomnav">
             <div>📷<br/>Capture</div><div>📝<br/>Questions</div><div class="active-nav">👥<br/>Students</div><div>📊<br/>Results</div>
@@ -1345,18 +1348,26 @@
           "Exports standard CSV (roll_no, name, total_confirmed_marks, max_marks, confirmed, pending, overridden)"
         ],
         html: `
-          <div class="phone-appbar"><span>← Results · Unit Test 1</span><span>⬇ CSV</span></div>
+          <div class="phone-appbar"><span>← Results · Unit Test 1 (15)</span><span>⬇ CSV</span></div>
           <div class="phone-body">
             <div class="p-card p-row">
-              <div><strong>Roll 17 · Ananya R</strong><div class="p-muted">2 confirmed · 0 pending</div></div>
+              <div><strong>Roll 20 · Rohan K</strong><div class="p-muted">2 confirmed · 0 pending</div></div>
               <div style="font-weight:900;color:#0f766e;font-size:1rem;">5.0 / 5.0</div>
             </div>
             <div class="p-card p-row">
-              <div><strong>Roll 18 · Karthik S</strong><div class="p-muted">1 overridden (distractor) · 1 confirmed</div></div>
+              <div><strong>Roll 22 · Arjun M</strong><div class="p-muted">2 confirmed · 0 pending</div></div>
+              <div style="font-weight:900;color:#0f766e;font-size:1rem;">4.5 / 5.0</div>
+            </div>
+            <div class="p-card p-row">
+              <div><strong>Roll 21 · Divya P</strong><div class="p-muted">2 confirmed (1 distractor)</div></div>
               <div style="font-weight:900;color:#0f766e;font-size:1rem;">4.0 / 5.0</div>
             </div>
             <div class="p-card p-row">
-              <div><strong>Roll 19 · Meera V</strong><div class="p-muted">0 confirmed · 1 pending review</div></div>
+              <div><strong>Roll 23 · Priya N</strong><div class="p-muted">1 overridden · 1 confirmed</div></div>
+              <div style="font-weight:900;color:#0f766e;font-size:1rem;">3.5 / 5.0</div>
+            </div>
+            <div class="p-card p-row">
+              <div><strong>Roll 28 · Harish L</strong><div class="p-muted">0 confirmed · 2 pending review</div></div>
               <div style="font-weight:800;color:#64748b;font-size:1rem;">0.0 / 5.0</div>
             </div>
             <div class="p-btn" style="margin-top:auto;">📤 Export &amp; Share CSV Register</div>

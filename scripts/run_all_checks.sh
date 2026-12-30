@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "[1/3] Running Backend + Offline ML Golden Tests (pytest)..."
 cd "${ROOT_DIR}/server"
-HF_HOME="${ROOT_DIR}/server/models_cache" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 .venv/bin/pytest -v
+HF_HOME="${ROOT_DIR}/server/models_cache" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 .venv/bin/python -m pytest -v
 
 echo "[2/3] Running Flutter Static Analysis..."
 cd "${ROOT_DIR}/mobile"
