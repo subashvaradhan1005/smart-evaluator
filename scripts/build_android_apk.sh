@@ -46,7 +46,12 @@ echo "[3/4] Running 25 Flutter unit & widget tests..."
 flutter test
 
 echo "[4/4] Compiling standalone Android release APK (-Xmx2G Gradle cap)..."
-flutter build apk --release
+LAN_IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
+if [[ -n "${LAN_IP}" ]]; then
+  flutter build apk --release --dart-define="FALLBACK_LAN_URL=http://${LAN_IP}:8000"
+else
+  flutter build apk --release
+fi
 
 mkdir -p "${RELEASES_DIR}"
 OUT_APK="${RELEASES_DIR}/SmartEvaluator-v1.0-release.apk"

@@ -10,7 +10,6 @@ import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'answer_cropper_screen.dart';
-import 'queue_screen.dart';
 import 'review_screen.dart';
 
 class CaptureScreen extends StatefulWidget {
@@ -531,23 +530,6 @@ class _CaptureScreenState extends State<CaptureScreen> {
           _lastQuarterTurns = 0;
           _lastCropNorm = null;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: AppColors.amber,
-            content: const Text(
-              'Server offline — saved to queue for automatic retry.',
-            ),
-            action: SnackBarAction(
-              label: 'Queue',
-              textColor: Colors.white,
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const QueueScreen()),
-                );
-              },
-            ),
-          ),
-        );
         return;
       }
 

@@ -33,16 +33,32 @@ class ApiClient {
     required String baseUrl,
     this.token,
     http.Client? httpClient,
+    List<String>? fallbackBaseUrls,
   })  : _baseUrl = normalizeBaseUrl(baseUrl),
-        _client = httpClient ?? http.Client();
+        _client = httpClient ?? http.Client(),
+        _fallbackBaseUrls = (fallbackBaseUrls ??
+                (httpClient == null ? _defaultFallbackUrls() : const <String>[]))
+            .map(normalizeBaseUrl)
+            .where((u) => u.isNotEmpty)
+            .toList();
+
+  static const String _compiledLanUrl =
+      String.fromEnvironment('FALLBACK_LAN_URL', defaultValue: '');
+
+  static List<String> _defaultFallbackUrls() => <String>[
+        if (_compiledLanUrl.isNotEmpty) _compiledLanUrl,
+        'http://172.20.10.14:8000',
+        'http://127.0.0.1:8000',
+      ];
 
   String _baseUrl;
   String? token;
   final http.Client _client;
+  final List<String> _fallbackBaseUrls;
 
   static const Duration healthTimeout = Duration(seconds: 4);
   static const Duration defaultTimeout = Duration(seconds: 12);
-  static const Duration uploadTimeout = Duration(seconds: 45);
+  static const Duration uploadTimeout = Duration(seconds: 90);
   static const Duration reevalTimeout = Duration(seconds: 30);
 
   String get baseUrl => _baseUrl;
@@ -64,9 +80,16 @@ class ApiClient {
     return trimmed;
   }
 
-  Uri _apiUri(String path, [Map<String, String>? queryParameters]) {
+  Uri _apiUri(String path, [Map<String, String>? queryParameters]) =>
+      _apiUriFor(_baseUrl, path, queryParameters);
+
+  Uri _apiUriFor(
+    String origin,
+    String path, [
+    Map<String, String>? queryParameters,
+  ]) {
     final normalizedPath = path.startsWith('/') ? path : '/$path';
-    return Uri.parse('$_baseUrl/api/v1$normalizedPath')
+    return Uri.parse('$origin/api/v1$normalizedPath')
         .replace(queryParameters: queryParameters);
   }
 
@@ -182,21 +205,53 @@ class ApiClient {
     );
   }
 
-  Future<http.Response> _send(Future<http.Response> future, Duration timeout) async {
+  Future<String?> _probeWorkingFallback() async {
+    for (final candidate in _fallbackBaseUrls) {
+      if (candidate == _baseUrl || candidate.isEmpty) continue;
+      try {
+        final probe = await _client
+            .get(
+              _apiUriFor(candidate, '/health'),
+              headers: const {'Accept': 'application/json'},
+            )
+            .timeout(const Duration(seconds: 2));
+        if (probe.statusCode >= 200 && probe.statusCode < 300) {
+          _baseUrl = candidate;
+          return candidate;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Future<http.Response> _sendRequest(
+    Future<http.Response> Function(String origin) buildCall,
+    Duration timeout,
+  ) async {
     try {
-      return await future.timeout(timeout);
+      return await buildCall(_baseUrl).timeout(timeout);
     } on ApiException {
       rethrow;
-    } catch (e) {
-      _wrapNetworkError(e);
+    } catch (firstError) {
+      final switched = await _probeWorkingFallback();
+      if (switched != null) {
+        try {
+          return await buildCall(switched).timeout(timeout);
+        } on ApiException {
+          rethrow;
+        } catch (secondError) {
+          _wrapNetworkError(secondError);
+        }
+      }
+      _wrapNetworkError(firstError);
     }
   }
 
   // ---- Health & Auth ----
 
   Future<HealthStatus> checkHealth() async {
-    final res = await _send(
-      _client.get(_apiUri('/health'), headers: {'Accept': 'application/json'}),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/health'), headers: {'Accept': 'application/json'}),
       healthTimeout,
     );
     final data = _parseResponse(res) as Map<String, dynamic>;
@@ -207,9 +262,9 @@ class ApiClient {
     required String teacherCode,
     required String passcode,
   }) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/auth/login'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/auth/login'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({
           'teacher_code': teacherCode.trim(),
@@ -223,16 +278,16 @@ class ApiClient {
   }
 
   Future<void> logout() async {
-    final res = await _send(
-      _client.post(_apiUri('/auth/logout'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.post(_apiUriFor(o, '/auth/logout'), headers: _headers()),
       defaultTimeout,
     );
     _parseResponse(res);
   }
 
   Future<Map<String, dynamic>> getMe() async {
-    final res = await _send(
-      _client.get(_apiUri('/auth/me'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/auth/me'), headers: _headers()),
       defaultTimeout,
     );
     return _parseResponse(res) as Map<String, dynamic>;
@@ -241,8 +296,8 @@ class ApiClient {
   // ---- Exams, Questions & Students ----
 
   Future<List<Exam>> getExams() async {
-    final res = await _send(
-      _client.get(_apiUri('/exams'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/exams'), headers: _headers()),
       defaultTimeout,
     );
     final data = _parseResponse(res);
@@ -260,9 +315,9 @@ class ApiClient {
     required String title,
     required String examDate,
   }) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/exams'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/exams'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({
           'subject': subject.trim(),
@@ -285,9 +340,9 @@ class ApiClient {
     if (subject != null) payload['subject'] = subject.trim();
     if (title != null) payload['title'] = title.trim();
     if (examDate != null) payload['exam_date'] = examDate.trim();
-    final res = await _send(
-      _client.patch(
-        _apiUri('/exams/$examId'),
+    final res = await _sendRequest(
+      (o) => _client.patch(
+        _apiUriFor(o, '/exams/$examId'),
         headers: _headers(jsonBody: true),
         body: jsonEncode(payload),
       ),
@@ -297,16 +352,16 @@ class ApiClient {
   }
 
   Future<void> deleteExam(int examId) async {
-    final res = await _send(
-      _client.delete(_apiUri('/exams/$examId'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.delete(_apiUriFor(o, '/exams/$examId'), headers: _headers()),
       defaultTimeout,
     );
     _parseResponse(res);
   }
 
   Future<List<Question>> getQuestions(int examId) async {
-    final res = await _send(
-      _client.get(_apiUri('/exams/$examId/questions'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/exams/$examId/questions'), headers: _headers()),
       defaultTimeout,
     );
     final data = _parseResponse(res);
@@ -325,9 +380,9 @@ class ApiClient {
     required String text,
     required double maxMarks,
   }) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/exams/$examId/questions'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/exams/$examId/questions'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({
           'number': number,
@@ -350,9 +405,9 @@ class ApiClient {
     if (number != null) payload['number'] = number;
     if (text != null) payload['text'] = text.trim();
     if (maxMarks != null) payload['max_marks'] = maxMarks;
-    final res = await _send(
-      _client.patch(
-        _apiUri('/questions/$questionId'),
+    final res = await _sendRequest(
+      (o) => _client.patch(
+        _apiUriFor(o, '/questions/$questionId'),
         headers: _headers(jsonBody: true),
         body: jsonEncode(payload),
       ),
@@ -362,16 +417,16 @@ class ApiClient {
   }
 
   Future<void> deleteQuestion(int questionId) async {
-    final res = await _send(
-      _client.delete(_apiUri('/questions/$questionId'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.delete(_apiUriFor(o, '/questions/$questionId'), headers: _headers()),
       defaultTimeout,
     );
     _parseResponse(res);
   }
 
   Future<List<Student>> getStudents(int examId) async {
-    final res = await _send(
-      _client.get(_apiUri('/exams/$examId/students'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/exams/$examId/students'), headers: _headers()),
       defaultTimeout,
     );
     final data = _parseResponse(res);
@@ -389,9 +444,9 @@ class ApiClient {
     required String rollNo,
     required String name,
   }) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/exams/$examId/students'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/exams/$examId/students'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({
           'roll_no': rollNo.trim(),
@@ -407,9 +462,9 @@ class ApiClient {
     required int examId,
     required String csvText,
   }) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/exams/$examId/students/bulk'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/exams/$examId/students/bulk'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({'csv_text': csvText}),
       ),
@@ -428,9 +483,9 @@ class ApiClient {
     final payload = <String, dynamic>{};
     if (rollNo != null) payload['roll_no'] = rollNo.trim();
     if (name != null) payload['name'] = name.trim();
-    final res = await _send(
-      _client.patch(
-        _apiUri('/students/$studentId'),
+    final res = await _sendRequest(
+      (o) => _client.patch(
+        _apiUriFor(o, '/students/$studentId'),
         headers: _headers(jsonBody: true),
         body: jsonEncode(payload),
       ),
@@ -440,8 +495,8 @@ class ApiClient {
   }
 
   Future<void> deleteStudent(int studentId) async {
-    final res = await _send(
-      _client.delete(_apiUri('/students/$studentId'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.delete(_apiUriFor(o, '/students/$studentId'), headers: _headers()),
       defaultTimeout,
     );
     _parseResponse(res);
@@ -450,8 +505,8 @@ class ApiClient {
   // ---- Rubric Points & Distractors ----
 
   Future<RubricBundle> getRubric(int questionId) async {
-    final res = await _send(
-      _client.get(_apiUri('/questions/$questionId/rubric'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/questions/$questionId/rubric'), headers: _headers()),
       defaultTimeout,
     );
     return RubricBundle.fromJson(_parseResponse(res) as Map<String, dynamic>);
@@ -465,9 +520,9 @@ class ApiClient {
     required bool isDistractor,
     int? parentPointId,
   }) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/questions/$questionId/rubric'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/questions/$questionId/rubric'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({
           'text': text.trim(),
@@ -490,9 +545,9 @@ class ApiClient {
     required bool isDistractor,
     int? parentPointId,
   }) async {
-    final res = await _send(
-      _client.patch(
-        _apiUri('/rubric/$pointId'),
+    final res = await _sendRequest(
+      (o) => _client.patch(
+        _apiUriFor(o, '/rubric/$pointId'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({
           'text': text.trim(),
@@ -511,9 +566,9 @@ class ApiClient {
     required int questionId,
     required String transcript,
   }) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/questions/$questionId/rubric/dry-run'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/questions/$questionId/rubric/dry-run'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({'transcript': transcript}),
       ),
@@ -525,8 +580,8 @@ class ApiClient {
   }
 
   Future<void> deleteRubricPoint(int pointId) async {
-    final res = await _send(
-      _client.delete(_apiUri('/rubric/$pointId'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.delete(_apiUriFor(o, '/rubric/$pointId'), headers: _headers()),
       defaultTimeout,
     );
     _parseResponse(res);
@@ -539,25 +594,23 @@ class ApiClient {
     required int studentId,
     required String imagePath,
   }) async {
-    try {
-      final request = http.MultipartRequest('POST', _apiUri('/answers'));
-      if (token != null && token!.isNotEmpty) {
-        request.headers['Authorization'] = 'Bearer $token';
-      }
-      request.headers['Accept'] = 'application/json';
-      request.fields['question_id'] = questionId.toString();
-      request.fields['student_id'] = studentId.toString();
-      request.files.add(await http.MultipartFile.fromPath('image', imagePath));
-
-      final streamed = await _client.send(request).timeout(uploadTimeout);
-      final response = await http.Response.fromStream(streamed);
-      final data = _parseResponse(response) as Map<String, dynamic>;
-      return AnswerDetail.fromJson(data);
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      _wrapNetworkError(e);
-    }
+    final response = await _sendRequest(
+      (o) async {
+        final request = http.MultipartRequest('POST', _apiUriFor(o, '/answers'));
+        if (token != null && token!.isNotEmpty) {
+          request.headers['Authorization'] = 'Bearer $token';
+        }
+        request.headers['Accept'] = 'application/json';
+        request.fields['question_id'] = questionId.toString();
+        request.fields['student_id'] = studentId.toString();
+        request.files.add(await http.MultipartFile.fromPath('image', imagePath));
+        final streamed = await _client.send(request);
+        return http.Response.fromStream(streamed);
+      },
+      uploadTimeout,
+    );
+    final data = _parseResponse(response) as Map<String, dynamic>;
+    return AnswerDetail.fromJson(data);
   }
 
   Future<List<AnswerSummary>> getAnswers({
@@ -572,9 +625,9 @@ class ApiClient {
     if (studentId != null) qp['student_id'] = studentId.toString();
     if (status != null && status.isNotEmpty) qp['status'] = status;
 
-    final res = await _send(
-      _client.get(
-        _apiUri('/answers', qp.isEmpty ? null : qp),
+    final res = await _sendRequest(
+      (o) => _client.get(
+        _apiUriFor(o, '/answers', qp.isEmpty ? null : qp),
         headers: _headers(),
       ),
       defaultTimeout,
@@ -590,8 +643,8 @@ class ApiClient {
   }
 
   Future<AnswerDetail> getAnswer(int answerId) async {
-    final res = await _send(
-      _client.get(_apiUri('/answers/$answerId'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/answers/$answerId'), headers: _headers()),
       defaultTimeout,
     );
     return AnswerDetail.fromJson(_parseResponse(res) as Map<String, dynamic>);
@@ -618,9 +671,9 @@ class ApiClient {
       payload['accept'] = accept;
     }
 
-    final res = await _send(
-      _client.patch(
-        _apiUri('/answers/$answerId'),
+    final res = await _sendRequest(
+      (o) => _client.patch(
+        _apiUriFor(o, '/answers/$answerId'),
         headers: _headers(jsonBody: true),
         body: jsonEncode(payload),
       ),
@@ -630,17 +683,17 @@ class ApiClient {
   }
 
   Future<void> deleteAnswer(int answerId) async {
-    final res = await _send(
-      _client.delete(_apiUri('/answers/$answerId'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.delete(_apiUriFor(o, '/answers/$answerId'), headers: _headers()),
       defaultTimeout,
     );
     _parseResponse(res);
   }
 
   Future<AnswerDetail> reevaluateAnswer(int answerId) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/answers/$answerId/reevaluate'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/answers/$answerId/reevaluate'),
         headers: _headers(),
       ),
       reevalTimeout,
@@ -651,8 +704,8 @@ class ApiClient {
   // ---- Results & Export ----
 
   Future<ExamResults> getExamResults(int examId) async {
-    final res = await _send(
-      _client.get(_apiUri('/exams/$examId/results'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/exams/$examId/results'), headers: _headers()),
       defaultTimeout,
     );
     final data = _parseResponse(res);
@@ -660,8 +713,8 @@ class ApiClient {
   }
 
   Future<ExamAnalytics> getExamAnalytics(int examId) async {
-    final res = await _send(
-      _client.get(_apiUri('/exams/$examId/analytics'), headers: _headers()),
+    final res = await _sendRequest(
+      (o) => _client.get(_apiUriFor(o, '/exams/$examId/analytics'), headers: _headers()),
       defaultTimeout,
     );
     return ExamAnalytics.fromJson(_parseResponse(res) as Map<String, dynamic>);
@@ -671,9 +724,9 @@ class ApiClient {
     required int examId,
     double minOcrConfidence = 0.70,
   }) async {
-    final res = await _send(
-      _client.post(
-        _apiUri('/exams/$examId/batch-confirm'),
+    final res = await _sendRequest(
+      (o) => _client.post(
+        _apiUriFor(o, '/exams/$examId/batch-confirm'),
         headers: _headers(jsonBody: true),
         body: jsonEncode({'min_ocr_confidence': minOcrConfidence}),
       ),
@@ -685,9 +738,9 @@ class ApiClient {
   }
 
   Future<String> exportExamCsv(int examId, {String format = 'summary'}) async {
-    final res = await _send(
-      _client.get(
-        _apiUri('/exams/$examId/export', {'format': format}),
+    final res = await _sendRequest(
+      (o) => _client.get(
+        _apiUriFor(o, '/exams/$examId/export', {'format': format}),
         headers: {
           if (token != null && token!.isNotEmpty)
             'Authorization': 'Bearer $token',

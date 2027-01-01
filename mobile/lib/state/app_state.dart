@@ -49,6 +49,11 @@ class AppState extends ChangeNotifier {
   int get workspaceVersion => _workspaceVersion;
 
   void notifyWorkspaceChanged() {
+    if (_api.baseUrl != _serverUrl) {
+      _serverUrl = _api.baseUrl;
+      _storage.saveServerUrl(_serverUrl);
+    }
+    _isServerReachable = true;
     _workspaceVersion++;
     notifyListeners();
   }
@@ -103,6 +108,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       final health = await _api.checkHealth();
+      if (_api.baseUrl != _serverUrl) {
+        _serverUrl = _api.baseUrl;
+        await _storage.saveServerUrl(_serverUrl);
+      }
       _serverHealth = health;
       _isServerReachable = health.isOk;
       _lastError = null;
@@ -156,6 +165,10 @@ class AppState extends ChangeNotifier {
     }
     try {
       final list = await _api.getExams();
+      if (_api.baseUrl != _serverUrl) {
+        _serverUrl = _api.baseUrl;
+        await _storage.saveServerUrl(_serverUrl);
+      }
       _exams = list;
       _isServerReachable = true;
       _lastError = null;
